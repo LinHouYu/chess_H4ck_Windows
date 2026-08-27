@@ -45,6 +45,32 @@
 
 ---
 
+
+<div align="center">
+
+  <p>
+    <a href="https://github.com/LinHouYu/chess_H4ck_Windows/tree/main"><img src="https://img.shields.io/badge/Platform-Windows_10%2F11-0078D6?logo=windows&logoColor=white" alt="Platform" /></a>
+    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Language-Python_3.8%2B-3776AB?logo=python&logoColor=white" alt="Python" /></a>
+    <a href="https://stockfishchess.org/"><img src="https://img.shields.io/badge/Engine-Stockfish_AVX2-22C55E?logo=lichess&logoColor=white" alt="Stockfish" /></a>
+    <a href="#-许可证与免责协议-license"><img src="https://img.shields.io/badge/License-CC_BY--NC_4.0-E11D48?logo=creative-commons&logoColor=white" alt="License" /></a>
+    <a href="#-许可证与免责协议-license"><img src="https://img.shields.io/badge/Usage-Non--Commercial_Only-F59E0B" alt="Non-Commercial" /></a>
+  </p>
+
+</div>
+
+---
+
+## 🌐 多平台版本导航 (Cross-Platform)
+
+本项目拥有 **Windows 桌面端** 与 **Android 移动端** 两个独立原生版本：
+
+| 平台版本 | 官方仓库地址 | 核心特色与技术栈 |
+| :--- | :--- | :--- |
+| 💻 **Windows 桌面版 (当前项目)** | 🔗 **[chess_H4ck_Windows](https://github.com/LinHouYu/chess_H4ck_Windows/tree/main)** | 原生 Win32 穿透自动化、多线程非阻塞深度计算、无级缩放与全键盘快捷键操控（Python + Tkinter + Stockfish） |
+| 📱 **Android 移动版** | 🔗 **[chess_H4ck_Android](https://github.com/LinHouYu/chess_H4ck_Android)** | **免无障碍权限**、三层独立悬浮窗、自由拖拽拉伸、**毛玻璃 UI + 象棋 Emoji 唯美飘雪背景**（Kotlin + Stockfish 18） |
+
+---
+
 ## ✨ 项目核心特性
 
 - 🪟 **透明置顶悬浮窗 (Frameless Overlay)**：半透明高帧率渲染，完美覆盖在主流网页浏览器或桌面棋盘之上，不遮挡底层视野。
