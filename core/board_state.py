@@ -1,0 +1,229 @@
+"""
+Board state manager for the Chess Assistant.
+Supports standard FIDE positions, full sandbox free-move editing,
+custom FEN generation, move history undo/redo, and turn overrides.
+"""
+from typing import Dict, Optional, Tuple, List
+import chess
+
+
+class BoardState:
+    def __init__(self, bottom_color: chess.Color = chess.WHITE):
+        """
+        Initialize the board state.
+        :param bottom_color: The color displayed at the bottom (default: chess.WHITE)
+        """
+        self.bottom_color: chess.Color = bottom_color
+        self.sandbox_mode: bool = False
+        self.history: List[str] = []      # FEN history stack for undo
+        self.redo_stack: List[str] = []   # FEN redo stack
+
+        # Internal python-chess board
+        self._board = chess.Board()
+        self.turn: chess.Color = chess.WHITE
+
+        # Custom grid dictionary: (file, rank) -> piece symbol ('P', 'n', None, etc.)
+        # Rank 0 is rank 1 (bottom in White orientation), File 0 is 'a'
+        self.grid: Dict[Tuple[int, int], Optional[str]] = {}
+        self._sync_grid_from_board()
+
+    def _sync_grid_from_board(self) -> None:
+        """Sync internal (file, rank) grid from python-chess board object."""
+        self.grid.clear()
+        for square in chess.SQUARES:
+            f = chess.square_file(square)
+            r = chess.square_rank(square)
+            piece = self._board.piece_at(square)
+            self.grid[(f, r)] = piece.symbol() if piece else None
+        self.turn = self._board.turn
+
+    def _sync_board_from_grid(self) -> None:
+        """
+        Construct a valid python-chess Board from custom grid state.
+        Ensures Stockfish can evaluate any custom sandbox board position.
+        """
+        fen_rows = []
+        for r in range(7, -1, -1):
+            empty_count = 0
+            row_str = ""
+            for f in range(8):
+                piece = self.grid.get((f, r))
+                if piece:
+                    if empty_count > 0:
+                        row_str += str(empty_count)
+                        empty_count = 0
+                    row_str += piece
+                else:
+                    empty_count += 1
+            if empty_count > 0:
+                row_str += str(empty_count)
+            fen_rows.append(row_str)
+
+        turn_str = 'w' if self.turn == chess.WHITE else 'b'
+        
+        # Calculate castling rights if kings and rooks are in standard positions
+        castling = ""
+        # White
+        wk = self.grid.get((4, 0)) == 'K'
+        if wk and self.grid.get((7, 0)) == 'R':
+            castling += "K"
+        if wk and self.grid.get((0, 0)) == 'R':
+            castling += "Q"
+        # Black
+        bk = self.grid.get((4, 7)) == 'k'
+        if bk and self.grid.get((7, 7)) == 'r':
+            castling += "k"
+        if bk and self.grid.get((0, 7)) == 'r':
+            castling += "q"
+        if not castling:
+            castling = "-"
+
+        fen = f"{'/'.join(fen_rows)} {turn_str} {castling} - 0 1"
+        self._current_fen = fen
+        try:
+            self._board = chess.Board(fen)
+        except Exception:
+            # Fallback to an empty board setup if invalid FEN
+            self._board = chess.Board(None)
+            for (f, r), p_sym in self.grid.items():
+                if p_sym:
+                    sq = chess.square(f, r)
+                    self._board.set_piece_at(sq, chess.Piece.from_symbol(p_sym))
+            self._board.turn = self.turn
+
+    def save_state(self) -> None:
+        """Save current FEN state to history stack."""
+        fen = self.get_fen()
+        self.history.append(fen)
+        self.redo_stack.clear()
+
+    def get_fen(self) -> str:
+        """Get the current FEN string."""
+        if hasattr(self, '_current_fen') and self._current_fen:
+            return self._current_fen
+        try:
+            return self._board.fen()
+        except Exception:
+            return "8/8/8/8/8/8/8/8 w - - 0 1"
+
+    def get_piece(self, file_idx: int, rank_idx: int) -> Optional[str]:
+        """Get piece symbol at (file, rank) or None."""
+        return self.grid.get((file_idx, rank_idx))
+
+    def set_piece(self, file_idx: int, rank_idx: int, piece_symbol: Optional[str]) -> None:
+        """Set piece symbol at (file, rank) in sandbox mode."""
+        self.save_state()
+        self.grid[(file_idx, rank_idx)] = piece_symbol
+        self._sync_board_from_grid()
+
+    def move_piece(self, from_sq: Tuple[int, int], to_sq: Tuple[int, int], auto_switch_turn: bool = True) -> bool:
+        """
+        Move a piece from from_sq (f1, r1) to to_sq (f2, r2).
+        Supports both legal moves and sandbox free movements without error.
+        """
+        if from_sq == to_sq:
+            return False
+
+        piece = self.grid.get(from_sq)
+        if not piece:
+            return False
+
+        self.save_state()
+
+        # Handle pawn promotion if moving to last rank
+        dest_piece = piece
+        if piece == 'P' and to_sq[1] == 7:
+            dest_piece = 'Q'
+        elif piece == 'p' and to_sq[1] == 0:
+            dest_piece = 'q'
+
+        # Handle castling movement visually if king moves 2 squares horizontally
+        if piece == 'K' and from_sq == (4, 0):
+            if to_sq == (6, 0) and self.grid.get((7, 0)) == 'R':  # O-O
+                self.grid[(5, 0)] = 'R'
+                self.grid[(7, 0)] = None
+            elif to_sq == (2, 0) and self.grid.get((0, 0)) == 'R':  # O-O-O
+                self.grid[(3, 0)] = 'R'
+                self.grid[(0, 0)] = None
+        elif piece == 'k' and from_sq == (4, 7):
+            if to_sq == (6, 7) and self.grid.get((7, 7)) == 'r':  # o-o
+                self.grid[(5, 7)] = 'r'
+                self.grid[(7, 7)] = None
+            elif to_sq == (2, 7) and self.grid.get((0, 7)) == 'r':  # o-o-o
+                self.grid[(3, 7)] = 'r'
+                self.grid[(0, 7)] = None
+
+        # Standard movement
+        self.grid[from_sq] = None
+        self.grid[to_sq] = dest_piece
+
+        if auto_switch_turn:
+            self.turn = not self.turn
+
+        self._sync_board_from_grid()
+        return True
+
+    def toggle_turn(self) -> chess.Color:
+        """Force switch current turn (e.g. White -> Black, Black -> White)."""
+        self.save_state()
+        self.turn = not self.turn
+        self._board.turn = self.turn
+        return self.turn
+
+    def toggle_sandbox(self) -> bool:
+        """Toggle sandbox edit mode."""
+        self.sandbox_mode = not self.sandbox_mode
+        return self.sandbox_mode
+
+    def toggle_bottom_color(self) -> chess.Color:
+        """Toggle bottom player color between White and Black."""
+        self.bottom_color = not self.bottom_color
+        return self.bottom_color
+
+    def reset(self) -> None:
+        """Reset board to standard initial chess position."""
+        self.save_state()
+        self._board.reset()
+        self.turn = chess.WHITE
+        self._sync_grid_from_board()
+
+    def undo(self) -> bool:
+        """Undo last move / restore previous state."""
+        if not self.history:
+            return False
+        current_fen = self.get_fen()
+        self.redo_stack.append(current_fen)
+        last_fen = self.history.pop()
+        try:
+            self._board = chess.Board(last_fen)
+            self.turn = self._board.turn
+            self._sync_grid_from_board()
+            return True
+        except Exception:
+            return False
+
+    def is_bottom_turn(self) -> bool:
+        """Check if it is currently the bottom player's turn."""
+        return self.turn == self.bottom_color
+
+    def get_turn_name(self) -> str:
+        """Get descriptive name of current turn."""
+        color_name = "白棋" if self.turn == chess.WHITE else "黑棋"
+        player_side = "我方/底部" if self.is_bottom_turn() else "对手/顶部"
+        return f"{color_name} ({player_side})"
+
+    @staticmethod
+    def coords_to_algebraic(f: int, r: int) -> str:
+        """Convert (file, rank) 0-7 indices to 'e4' format."""
+        return f"{chr(ord('a') + f)}{r + 1}"
+
+    @staticmethod
+    def algebraic_to_coords(square_str: str) -> Optional[Tuple[int, int]]:
+        """Convert 'e4' format to (file, rank) indices."""
+        if len(square_str) < 2:
+            return None
+        f = ord(square_str[0].lower()) - ord('a')
+        r = int(square_str[1]) - 1
+        if 0 <= f <= 7 and 0 <= r <= 7:
+            return f, r
+        return None

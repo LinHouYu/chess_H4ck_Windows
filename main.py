@@ -1,0 +1,48 @@
+"""
+Entry point for Chess Assistant Overlay Application.
+"""
+import ctypes
+import sys
+from ui.app_window import ChessOverlayApp
+
+
+def setup_dpi_awareness():
+    """Set process DPI awareness for sharp rendering and accurate coordinate mapping on Windows."""
+    try:
+        # Per-monitor DPI aware (v2)
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            # System DPI aware fallback
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def main():
+    setup_dpi_awareness()
+    print("==================================================")
+    print("  Chess Assistant Overlay (国际象棋透明悬浮辅助)  ")
+    print("==================================================")
+    print("快捷键说明:")
+    print("  ESC       : 退出程序")
+    print("  R / r     : 重置棋盘开局")
+    print("  M / m     : 切换自由沙盒编辑模式 (可任意摆子/删子)")
+    print("  T / t     : 强制切换执棋方 (白棋/黑棋回合)")
+    print("  F / f     : 翻转棋盘 (黑白棋子上下交换位置)")
+    print("  ← (Left)  : 撤销上一步操作")
+    print("  → (Right) : 触发 AI 鼠标自动化执行推荐走法 (穿透底层)")
+    print("  顶部拖拽  : 移动悬浮窗位置")
+    print("  右下角拖拽: 自由缩放棋盘大小")
+    print("==================================================")
+
+    app = ChessOverlayApp()
+    try:
+        app.mainloop()
+    except KeyboardInterrupt:
+        app.engine_worker.stop()
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,88 @@
+"""
+Global configuration and constants for the Chess Assistant overlay.
+"""
+import os
+import sys
+
+def get_resource_path(relative_path: str) -> str:
+    """Get absolute path to resource, works for dev and for PyInstaller bundled exe."""
+    # 1. PyInstaller bundled temp directory
+    if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+        bundle_path = os.path.join(sys._MEIPASS, relative_path)
+        if os.path.exists(bundle_path):
+            return bundle_path
+    # 2. Next to the compiled .exe
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(sys.executable)
+        exe_path = os.path.join(exe_dir, relative_path)
+        if os.path.exists(exe_path):
+            return exe_path
+    # 3. Source directory
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    src_path = os.path.join(base_dir, relative_path)
+    if os.path.exists(src_path):
+        return src_path
+    return os.path.join(base_dir, relative_path)
+
+
+# Resources
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STOCKFISH_PATH = get_resource_path("stockfish-windows-x86-64-avx2.exe")
+LOGO_PNG_PATH = get_resource_path("logo.png")
+LOGO_ICO_PATH = get_resource_path("logo.ico")
+
+# Window Dimensions & Positions
+DEFAULT_WINDOW_WIDTH = 560
+STATUS_BAR_HEIGHT = 60
+DEFAULT_BOARD_HEIGHT = 560
+DEFAULT_WINDOW_HEIGHT = STATUS_BAR_HEIGHT + DEFAULT_BOARD_HEIGHT
+
+# Alpha transparency (0.0 fully transparent -> 1.0 fully opaque)
+DEFAULT_WINDOW_ALPHA = 0.88
+MIN_BOARD_SIZE = 240
+MAX_BOARD_SIZE = 1200
+
+# Colors
+COLOR_STATUS_BG = "#18181b"          # Slate dark for top status bar
+COLOR_STATUS_TEXT = "#f4f4f5"        # Main text
+COLOR_STATUS_ACCENT = "#38bdf8"      # Light blue accent
+COLOR_STATUS_MUTED = "#94a3b8"       # Subtle gray text
+COLOR_STATUS_SUCCESS = "#4ade80"     # Green for AI ready/best move
+COLOR_STATUS_WARNING = "#facc15"     # Yellow for warnings/sandbox
+
+COLOR_BOARD_BG = "#000000"           # Canvas background
+COLOR_BOARD_LINE = "#000000"         # Board grid lines (pure solid black)
+COLOR_SQUARE_LIGHT = "#ffffff"       # Light square tint
+COLOR_SQUARE_DARK = "#d1d5db"        # Dark square tint
+COLOR_HIGHLIGHT_FROM = "#22c55e"     # AI move source highlight
+COLOR_HIGHLIGHT_TO = "#3b82f6"       # AI move target highlight
+COLOR_ARROW = "#ef4444"              # Best move arrow color
+COLOR_SELECTED = "#f59e0b"           # Selected piece highlight
+
+# Piece Unicode Characters
+UNICODE_PIECES = {
+    # White pieces
+    'P': '♙',
+    'N': '♘',
+    'B': '♗',
+    'R': '♖',
+    'Q': '♕',
+    'K': '♔',
+    # Black pieces
+    'p': '♟',
+    'n': '♞',
+    'b': '♝',
+    'r': '♜',
+    'q': '♛',
+    'k': '♚',
+}
+
+# Piece Colors
+COLOR_WHITE_PIECE = "#ffffff"
+COLOR_BLACK_PIECE = "#0f172a"
+COLOR_PIECE_OUTLINE = "#000000"
+
+# Engine Analysis Settings
+ENGINE_DEFAULT_DEPTH = 15
+ENGINE_TIME_LIMIT_MS = 500
+ENGINE_THREADS = 2
