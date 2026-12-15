@@ -222,12 +222,14 @@ class BoardCanvas(tk.Canvas):
     @staticmethod
     def _risk_fill(base: str, risk: float) -> str:
         risk_color = BoardCanvas._blend(config.COLOR_RISK_LOW, config.COLOR_RISK_HIGH, risk)
-        return BoardCanvas._blend(base, risk_color, 0.20 + 0.55 * risk)
+        # Slightly stronger tint than on the old light board so the layer stays
+        # readable on the dark hollow checker.
+        return BoardCanvas._blend(base, risk_color, 0.28 + 0.60 * risk)
 
     @staticmethod
     def _gain_fill(base: str, tier: int) -> str:
         tier = max(0, min(len(config.COLOR_GAIN_TIERS) - 1, tier))
-        return BoardCanvas._blend(base, config.COLOR_GAIN_TIERS[tier], 0.48)
+        return BoardCanvas._blend(base, config.COLOR_GAIN_TIERS[tier], 0.55)
 
     def _draw_piece(
         self,
@@ -238,9 +240,9 @@ class BoardCanvas(tk.Canvas):
         outline_px: int,
     ) -> None:
         """Draw one solid chess glyph with a thick contrasting outline."""
-        glyph = config.UNICODE_SOLID_PIECES.get(
-            piece_symbol, config.UNICODE_PIECES.get(piece_symbol, piece_symbol)
-        )
+        # Classic hollow white glyphs + solid black glyphs.  The thick
+        # contrasting outline keeps both sides readable on the dark board.
+        glyph = config.UNICODE_PIECES.get(piece_symbol, piece_symbol)
         is_white = piece_symbol.isupper()
         fill = config.COLOR_WHITE_PIECE if is_white else config.COLOR_BLACK_PIECE
         outline = (
@@ -387,7 +389,7 @@ class BoardCanvas(tk.Canvas):
                             tier = 2
                         fill = self._gain_fill(base, tier)
                     else:
-                        fill = self._blend(base, config.COLOR_GAIN_PENDING, 0.22)
+                        fill = self._blend(base, config.COLOR_GAIN_PENDING, 0.30)
 
                 self.create_rectangle(
                     x1, y1, x2, y2,
@@ -413,8 +415,8 @@ class BoardCanvas(tk.Canvas):
 
         # ----- 3. Rank & file labels (subtle, corner of border squares) --
         font_label = ("Segoe UI", max(6, int(sq_size * 0.13)), "normal")
-        label_on_light = "#4b3421"
-        label_on_dark = "#f3e4cf"
+        label_on_light = "#aab2c0"
+        label_on_dark = "#7f8898"
         for i in range(8):
             # Bottom-row file labels (a-h left to right, orientation aware)
             f_char = chr(ord("a") + (i if not self.flipped else 7 - i))
@@ -447,11 +449,11 @@ class BoardCanvas(tk.Canvas):
         # ----- 5. Selected square highlight -----------------------------
         if self.selected_square and self.selected_square != self.drag_start_sq:
             x1, y1, x2, y2 = self.get_pixel_from_square(*self.selected_square)
-            # Dark outer ring + bright inner ring: visible on both light and
-            # dark squares and distinct from the risk/gain tint colours.
+            # Light outer ring + bright amber inner ring: visible on the dark
+            # hollow checker and distinct from the risk/gain tint colours.
             self.create_rectangle(
                 x1 + 1, y1 + 1, x2 - 1, y2 - 1,
-                outline="#111827",
+                outline="#f8fafc",
                 width=5,
             )
             self.create_rectangle(
@@ -461,7 +463,7 @@ class BoardCanvas(tk.Canvas):
             )
 
         # ----- 6. Pieces -------------------------------------------------
-        piece_font_size = max(10, int(sq_size * 0.54))
+        piece_font_size = max(10, int(sq_size * 0.56))
         outline_px = max(1, int(round(sq_size * 0.03)))
 
         for (f, r), piece_sym in self.board_state.grid.items():

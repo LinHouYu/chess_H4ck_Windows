@@ -52,13 +52,13 @@ COLOR_STATUS_MUTED = "#94a3b8"       # Subtle gray text
 COLOR_STATUS_SUCCESS = "#4ade80"     # Green for AI ready/best move
 COLOR_STATUS_WARNING = "#facc15"     # Yellow for warnings/sandbox
 
-COLOR_BOARD_BG = "#3b2a1c"           # Canvas background (matches grid line color)
-COLOR_BOARD_LINE = "#3b2a1c"         # Board grid lines (dark walnut)
-COLOR_SQUARE_LIGHT = "#ead7b4"       # Light square (warm cream)
-COLOR_SQUARE_DARK = "#a97a56"        # Dark square (walnut)
-COLOR_HIGHLIGHT_FROM = "#15803d"     # AI move source highlight
-COLOR_HIGHLIGHT_TO = "#1d4ed8"       # AI move target highlight
-COLOR_ARROW = "#dc2626"              # Best move arrow color
+COLOR_BOARD_BG = "#06080c"           # Canvas background (dark, hollow overlay look)
+COLOR_BOARD_LINE = "#000000"         # Board grid lines (pure solid black, as in the original)
+COLOR_SQUARE_LIGHT = "#222630"       # Light square (low-key dark charcoal)
+COLOR_SQUARE_DARK = "#12151c"        # Dark square (low-key dark charcoal)
+COLOR_HIGHLIGHT_FROM = "#22c55e"     # AI move source highlight
+COLOR_HIGHLIGHT_TO = "#3b82f6"       # AI move target highlight
+COLOR_ARROW = "#ef4444"              # Best move arrow color
 COLOR_SELECTED = "#f59e0b"           # Selected piece highlight
 
 # Piece Unicode Characters
@@ -79,18 +79,9 @@ UNICODE_PIECES = {
     'k': '♚',
 }
 
-# Solid Unicode glyphs used for BOTH colors so the fill color alone decides the
-# side.  A solid white silhouette with a thick dark outline and a solid black
-# silhouette with a thick light outline are much easier to tell apart on a busy
-# web board than the original hollow white glyphs + near-black black glyphs.
-UNICODE_SOLID_PIECES = {
-    'P': '♟', 'N': '♞', 'B': '♝', 'R': '♜', 'Q': '♛', 'K': '♚',
-    'p': '♟', 'n': '♞', 'b': '♝', 'r': '♜', 'q': '♛', 'k': '♚',
-}
-
 # Piece Colors
 COLOR_WHITE_PIECE = "#ffffff"
-COLOR_BLACK_PIECE = "#101010"
+COLOR_BLACK_PIECE = "#05070a"
 COLOR_WHITE_PIECE_OUTLINE = "#111827"
 COLOR_BLACK_PIECE_OUTLINE = "#f8fafc"
 COLOR_PIECE_OUTLINE = "#000000"      # Kept for backwards compatibility
