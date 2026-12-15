@@ -33,7 +33,7 @@ LOGO_ICO_PATH = get_resource_path("logo.ico")
 
 # Window Dimensions & Positions
 DEFAULT_WINDOW_WIDTH = 560
-STATUS_BAR_HEIGHT = 88
+STATUS_BAR_HEIGHT = 124
 DEFAULT_BOARD_HEIGHT = 560
 DEFAULT_WINDOW_HEIGHT = STATUS_BAR_HEIGHT + DEFAULT_BOARD_HEIGHT
 
@@ -110,3 +110,13 @@ ENGINE_THREADS = 2
 # Per-candidate depth while scoring the legal destinations of the selected piece.
 # Twelve plies is plenty to rank the moves of one piece while staying responsive.
 ENGINE_MOVE_EVAL_DEPTH = 12
+
+# AI playing strength
+DEFAULT_AI_ELO = 3500
+AI_ELO_MIN = 1320
+AI_ELO_MAX = 3500
+DEFAULT_AI_UNLIMITED = False
+# Fallback UCI_Elo bounds.  The engine worker re-reads the real bounds from
+# Stockfish at startup (Stockfish 18 reports 1320..3190).
+ENGINE_ELO_MIN = 1320
+ENGINE_ELO_MAX = 3190

@@ -99,6 +99,7 @@ class ChessOverlayApp(tk.Tk):
             initial_alpha=self.window_alpha,
             on_sandbox_change=self._on_sandbox_switch_change,
             on_sandbox_turn_change=self._on_sandbox_turn_change,
+            on_ai_strength_change=self._on_ai_strength_change,
         )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -121,6 +122,7 @@ class ChessOverlayApp(tk.Tk):
         engine_ok = self.engine_worker.start()
         self.canvas.gain_layer_enabled = engine_ok
         if engine_ok:
+            self.status_bar.set_ai_engine_bounds(*self.engine_worker.get_elo_bounds())
             self._set_overlay_hint(DEFAULT_RISK_HINT)
         else:
             self._set_overlay_hint(
@@ -453,6 +455,16 @@ class ChessOverlayApp(tk.Tk):
         # Re-run analysis so the recommendation arrow and the risk/gain layers
         # are recalculated for the newly selected side to move.
         self._trigger_analysis()
+
+    def _on_ai_strength_change(self, unlimited: bool, elo: int) -> None:
+        """Apply a new AI strength and refresh everything derived from it."""
+        self.engine_worker.set_strength(unlimited, elo)
+        # The cached result belongs to the old strength setting.
+        self._analysis_cache = None
+        self.canvas.clear_ai_recommendation()
+        self._trigger_analysis()
+        # Re-score the selected piece (if any) under the new strength.
+        self._on_selection_change(self.canvas.selected_square)
 
     def _on_selection_change(self, square: Optional[Tuple[int, int]]) -> None:
         """React to a piece being selected/deselected on the board."""

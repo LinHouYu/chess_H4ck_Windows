@@ -21,6 +21,29 @@ import chess.engine
 import config
 from core.analysis import group_move_scores, MoveScore
 
+
+def strength_options(
+    unlimited: bool,
+    elo: int,
+    elo_min: int,
+    elo_max: int,
+) -> Dict[str, Any]:
+    """Translate the UI strength setting into Stockfish UCI options.
+
+    Stockfish has no "max strength" UCI_Elo value: full strength is obtained by
+    disabling UCI_LimitStrength.  When limiting is enabled, UCI_Elo is clamped
+    to the range the running engine actually reports.
+    """
+    if unlimited:
+        return {"UCI_LimitStrength": False}
+    try:
+        value = int(elo)
+    except (TypeError, ValueError):
+        value = elo_min
+    value = max(int(elo_min), min(int(elo_max), value))
+    return {"UCI_LimitStrength": True, "UCI_Elo": value}
+
+
 # Prevent any background child processes (Stockfish) from opening CMD/console windows
 if sys.platform == "win32":
     _orig_popen = subprocess.Popen
@@ -63,6 +86,13 @@ class EngineWorker:
         self.latest_to_sq: Optional[str] = None
         self.latest_eval_str: str = "就绪"
         self.latest_analysis_fen: Optional[str] = None
+        # AI playing strength.  Stockfish reports its real UCI_Elo range at
+        # startup; these values are fallbacks until then.
+        self.ai_unlimited: bool = bool(config.DEFAULT_AI_UNLIMITED)
+        self.ai_elo: int = int(config.DEFAULT_AI_ELO)
+        self.elo_min: int = int(config.ENGINE_ELO_MIN)
+        self.elo_max: int = int(config.ENGINE_ELO_MAX)
+        self.applied_strength_options: Optional[Dict[str, Any]] = None
 
     @property
     def is_running(self) -> bool:
@@ -144,6 +174,8 @@ class EngineWorker:
                 })
             except Exception:
                 pass
+            self._read_engine_strength_bounds(engine)
+            self._apply_strength_options(engine)
             self._engine = engine
             return True
         except Exception as e:
@@ -152,6 +184,47 @@ class EngineWorker:
 
     # Public compatibility alias (used by older code paths/tests)
     _init_stockfish = _init_engine
+
+    def _read_engine_strength_bounds(self, engine) -> None:
+        """Read the actual UCI_Elo spin range reported by the running engine."""
+        try:
+            elo_opt = engine.options.get("UCI_Elo")
+            if elo_opt is not None:
+                self.elo_min = int(getattr(elo_opt, "min", self.elo_min))
+                self.elo_max = int(getattr(elo_opt, "max", self.elo_max))
+        except Exception:
+            pass
+
+    def _apply_strength_options(self, engine=None) -> None:
+        engine = engine or self._engine
+        if engine is None:
+            return
+        options = strength_options(
+            self.ai_unlimited, self.ai_elo, self.elo_min, self.elo_max
+        )
+        try:
+            engine.configure(options)
+            self.applied_strength_options = dict(options)
+        except Exception as e:
+            print(f"[Engine] Failed to apply AI strength options: {e}")
+
+    def get_elo_bounds(self):
+        """Return the UCI_Elo range of the running engine."""
+        return self.elo_min, self.elo_max
+
+    def set_strength(self, unlimited: bool, elo: int) -> None:
+        """Queue an AI strength update for the worker thread.
+
+        The engine options are changed on the worker thread so a GUI click
+        never blocks while an analyse() call is in progress.
+        """
+        self.ai_unlimited = bool(unlimited)
+        try:
+            self.ai_elo = int(elo)
+        except (TypeError, ValueError):
+            self.ai_elo = int(config.DEFAULT_AI_ELO)
+        self._discard_pending_tasks({"set_strength"})
+        self._queue.put(("set_strength", self.ai_unlimited, self.ai_elo))
 
     # ------------------------------------------------------------------
     # Request queue
@@ -172,6 +245,10 @@ class EngineWorker:
             except queue.Empty:
                 break
             if task is None:
+                kept.append(task)
+            elif kinds is None and task[0] == "set_strength":
+                # Strength changes are configuration, not stale analysis.
+                # Keep them when a new position discards queued analysis.
                 kept.append(task)
             elif kinds is None or task[0] in kinds:
                 continue
@@ -223,6 +300,11 @@ class EngineWorker:
                 if kind == "analysis":
                     _, fen, is_bottom_turn = task
                     self._perform_analysis(fen, is_bottom_turn)
+                elif kind == "set_strength":
+                    _, unlimited, elo = task
+                    self.ai_unlimited = unlimited
+                    self.ai_elo = elo
+                    self._apply_strength_options()
                 elif kind == "move_scores":
                     _, fen, from_square, moves, request_id = task
                     self._perform_move_scores(fen, from_square, moves, request_id)

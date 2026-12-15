@@ -8,7 +8,7 @@ import chess
 
 from config import STOCKFISH_PATH
 from core.board_state import BoardState
-from core.engine import EngineWorker
+from core.engine import EngineWorker, strength_options
 from core.mouse_controller import MouseController
 
 
@@ -266,6 +266,53 @@ class TestEngineQueuePolicy(unittest.TestCase):
         tasks = self._tasks(worker)
         self.assertEqual([task[0] for task in tasks], ["analysis"])
         self.assertEqual(tasks[0][1], "fen-2")
+
+    def test_strength_change_survives_analysis_refresh(self):
+        worker = EngineWorker()
+        worker.set_strength(True, 3500)
+        worker.request_analysis("fen-1", True)
+        self.assertEqual(
+            [task[0] for task in self._tasks(worker)],
+            ["set_strength", "analysis"],
+        )
+
+        # A second strength change must still be applied before the fresh
+        # analysis, even though the older pending strength task is replaced.
+        worker.set_strength(False, 2000)
+        worker.request_analysis("fen-2", True)
+        self.assertEqual(
+            [task[0] for task in self._tasks(worker)],
+            ["set_strength", "analysis"],
+        )
+        self.assertEqual(worker.ai_elo, 2000)
+        self.assertFalse(worker.ai_unlimited)
+
+
+class TestAIStrength(unittest.TestCase):
+    def test_unlimited_disables_limit_strength(self):
+        self.assertEqual(
+            strength_options(True, 3500, 1320, 3190),
+            {"UCI_LimitStrength": False},
+        )
+
+    def test_elo_is_clamped_to_engine_bounds(self):
+        self.assertEqual(
+            strength_options(False, 3500, 1320, 3190)["UCI_Elo"], 3190
+        )
+        self.assertEqual(
+            strength_options(False, 500, 1320, 3190)["UCI_Elo"], 1320
+        )
+
+    def test_elo_in_range_is_preserved(self):
+        self.assertEqual(
+            strength_options(False, 2000, 1320, 3190)["UCI_Elo"], 2000
+        )
+
+    def test_defaults_match_requested_3500(self):
+        from config import DEFAULT_AI_ELO, DEFAULT_AI_UNLIMITED
+
+        self.assertEqual(DEFAULT_AI_ELO, 3500)
+        self.assertFalse(DEFAULT_AI_UNLIMITED)
 
 
 if __name__ == "__main__":

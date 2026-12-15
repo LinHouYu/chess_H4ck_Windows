@@ -21,6 +21,7 @@ class StatusBar(tk.Frame):
         initial_alpha: float = config.DEFAULT_WINDOW_ALPHA,
         on_sandbox_change: Optional[Callable[[], None]] = None,
         on_sandbox_turn_change: Optional[Callable[[bool], None]] = None,
+        on_ai_strength_change: Optional[Callable[[bool, int], None]] = None,
     ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
@@ -30,8 +31,15 @@ class StatusBar(tk.Frame):
         self.on_alpha_change = on_alpha_change
         self.on_sandbox_change = on_sandbox_change
         self.on_sandbox_turn_change = on_sandbox_turn_change
+        self.on_ai_strength_change = on_ai_strength_change
         self._initial_alpha = initial_alpha
         self.logo_img = None
+        # Strength state applied to the engine (not necessarily the text
+        # currently sitting in the ELO entry before Apply is pressed).
+        self._ai_engine_elo_min = int(config.ENGINE_ELO_MIN)
+        self._ai_engine_elo_max = int(config.ENGINE_ELO_MAX)
+        self._applied_ai_unlimited = bool(config.DEFAULT_AI_UNLIMITED)
+        self._applied_ai_elo = int(config.DEFAULT_AI_ELO)
 
         # String variables for dynamic updates
         self.var_turn = tk.StringVar(value="♙ 白棋 · 我方/底部")
@@ -49,6 +57,10 @@ class StatusBar(tk.Frame):
         self.var_sandbox_black_layers = tk.BooleanVar(value=True)
         # 1 = White to move, 0 = Black to move.
         self.var_sandbox_turn = tk.IntVar(value=1)
+        # AI strength controls
+        self.var_ai_unlimited = tk.BooleanVar(value=config.DEFAULT_AI_UNLIMITED)
+        self.var_ai_elo = tk.StringVar(value=str(config.DEFAULT_AI_ELO))
+        self.var_ai_strength_status = tk.StringVar(value="")
 
         self._build_ui()
         self._bind_drag_events()
@@ -141,7 +153,88 @@ class StatusBar(tk.Frame):
         self._create_sandbox_radio("白走", 1)
         self._create_sandbox_radio("黑走", 0)
 
-        # Third row: transparency slider + active overlay layer hint
+        # AI strength row: unlimited switch + custom ELO
+        strength_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
+        strength_row.pack(fill=tk.X, padx=10, pady=(0, 2))
+        self.strength_row = strength_row
+
+        tk.Label(
+            strength_row,
+            text="AI棋力",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.chk_ai_unlimited = tk.Checkbutton(
+            strength_row,
+            text="无限制",
+            variable=self.var_ai_unlimited,
+            command=self._on_ai_unlimited_toggle,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.chk_ai_unlimited.pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(
+            strength_row,
+            text="ELO",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT, padx=(0, 3))
+        self.entry_ai_elo = tk.Entry(
+            strength_row,
+            textvariable=self.var_ai_elo,
+            width=5,
+            font=("Segoe UI", 8),
+            bg=config.COLOR_STATUS_BG,
+            fg=config.COLOR_STATUS_TEXT,
+            insertbackground=config.COLOR_STATUS_TEXT,
+            justify="center",
+            relief="flat",
+            highlightthickness=0,
+            bd=0,
+        )
+        self.entry_ai_elo.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_ai_elo.bind("<Return>", self._on_ai_strength_apply_event)
+        self.entry_ai_elo.bind("<KP_Enter>", self._on_ai_strength_apply_event)
+        self.btn_ai_apply = tk.Button(
+            strength_row,
+            text="应用",
+            command=self._on_ai_strength_apply,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg="#3f3f46",
+            activebackground="#52525b",
+            activeforeground=config.COLOR_STATUS_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=6,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.btn_ai_apply.pack(side=tk.LEFT, padx=(0, 8))
+        self.lbl_ai_strength_status = tk.Label(
+            strength_row,
+            textvariable=self.var_ai_strength_status,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        )
+        self.lbl_ai_strength_status.pack(side=tk.LEFT)
+
+        # Fourth row: transparency slider + active overlay layer hint
         alpha_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
         alpha_row.pack(fill=tk.X, padx=10, pady=(0, 2))
 
@@ -197,6 +290,9 @@ class StatusBar(tk.Frame):
             anchor="w",
         )
         self.lbl_overlay.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self._update_ai_strength_widget_state()
+        self._refresh_ai_strength_status()
 
     def _create_sandbox_check(self, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
         cb = tk.Checkbutton(
@@ -276,6 +372,84 @@ class StatusBar(tk.Frame):
             "hint_black": bool(self.var_sandbox_black_hint.get()),
             "layers_black": bool(self.var_sandbox_black_layers.get()),
         }
+
+    # ------------------------------------------------------------------
+    # AI strength controls
+    # ------------------------------------------------------------------
+
+    def _parse_ai_elo(self) -> Optional[int]:
+        try:
+            value = int(str(self.var_ai_elo.get()).strip())
+        except (TypeError, ValueError):
+            return None
+        if value < config.AI_ELO_MIN or value > config.AI_ELO_MAX:
+            return None
+        return value
+
+    def _on_ai_strength_apply_event(self, event=None):
+        self._on_ai_strength_apply()
+        return "break"
+
+    def _on_ai_strength_apply(self) -> None:
+        elo = self._parse_ai_elo()
+        if elo is None:
+            self.var_ai_strength_status.set(
+                f"ELO 需在 {config.AI_ELO_MIN}–{config.AI_ELO_MAX}"
+            )
+            return
+        self.var_ai_elo.set(str(elo))
+        self._apply_ai_strength(elo)
+
+    def _on_ai_unlimited_toggle(self) -> None:
+        unlimited = bool(self.var_ai_unlimited.get())
+        if not unlimited:
+            elo = self._parse_ai_elo()
+            if elo is None:
+                # Revert the checkbox rather than silently using a bad ELO.
+                self.var_ai_unlimited.set(True)
+                self._update_ai_strength_widget_state()
+                self.var_ai_strength_status.set(
+                    f"ELO 需在 {config.AI_ELO_MIN}–{config.AI_ELO_MAX}"
+                )
+                return
+        else:
+            elo = None
+        self._apply_ai_strength(elo)
+
+    def _apply_ai_strength(self, elo: Optional[int]) -> None:
+        unlimited = bool(self.var_ai_unlimited.get())
+        if elo is None:
+            elo = self._applied_ai_elo
+        self._applied_ai_unlimited = unlimited
+        self._applied_ai_elo = elo
+        self._update_ai_strength_widget_state()
+        self._refresh_ai_strength_status()
+        if self.on_ai_strength_change:
+            self.on_ai_strength_change(unlimited, elo)
+
+    def _update_ai_strength_widget_state(self) -> None:
+        state = "disabled" if bool(self.var_ai_unlimited.get()) else "normal"
+        self.entry_ai_elo.config(state=state)
+        self.btn_ai_apply.config(state=state)
+
+    def _refresh_ai_strength_status(self) -> None:
+        if self._applied_ai_unlimited:
+            self.var_ai_strength_status.set("全强度")
+            return
+        effective = max(
+            self._ai_engine_elo_min,
+            min(self._ai_engine_elo_max, self._applied_ai_elo),
+        )
+        if effective != self._applied_ai_elo:
+            self.var_ai_strength_status.set(f"限力 {effective}（引擎上限）")
+        else:
+            self.var_ai_strength_status.set(f"限力 {effective}")
+
+    def set_ai_engine_bounds(self, elo_min: int, elo_max: int) -> None:
+        """Update the engine's real UCI_Elo range and refresh the status text."""
+        self._ai_engine_elo_min = int(elo_min)
+        self._ai_engine_elo_max = int(elo_max)
+        self._refresh_ai_strength_status()
 
     def _on_alpha_scale(self, value: str) -> None:
         """Called while the transparency slider is moved."""
