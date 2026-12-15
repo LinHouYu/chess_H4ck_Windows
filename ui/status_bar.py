@@ -19,6 +19,7 @@ class StatusBar(tk.Frame):
         on_drag_motion: Callable,
         on_alpha_change: Optional[Callable[[float], None]] = None,
         initial_alpha: float = config.DEFAULT_WINDOW_ALPHA,
+        on_sandbox_change: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
@@ -26,17 +27,24 @@ class StatusBar(tk.Frame):
         self.on_drag_start = on_drag_start
         self.on_drag_motion = on_drag_motion
         self.on_alpha_change = on_alpha_change
+        self.on_sandbox_change = on_sandbox_change
         self._initial_alpha = initial_alpha
         self.logo_img = None
 
         # String variables for dynamic updates
-        self.var_turn = tk.StringVar(value="当前回合: 白棋 (我方/底部)")
-        self.var_mode = tk.StringVar(value="[对局模式]")
-        self.var_ai_move = tk.StringVar(value="AI推荐: 计算中...")
-        self.var_eval = tk.StringVar(value="评分(白方): 0.00")
+        self.var_turn = tk.StringVar(value="♙ 白棋 · 我方/底部")
+        self.var_mode = tk.StringVar(value="[对局]")
+        self.var_ai_move = tk.StringVar(value="AI: 计算中...")
+        self.var_eval = tk.StringVar(value="白评: 0.00")
         self.var_key_log = tk.StringVar(value="快捷键: ESC退出 | R重置 | M沙盒 | T切回合 | F翻转 | ←撤销 | →AI代走")
         self.var_alpha = tk.StringVar(value=f"{int(round(initial_alpha * 100))}%")
         self.var_overlay = tk.StringVar(value="风险: 数字=敌方攻击子数 · 越红越危险")
+        # Sandbox-only switches: each side can show/hide its next-move hint
+        # and its attack-risk / move-gain layers.
+        self.var_sandbox_white_hint = tk.BooleanVar(value=True)
+        self.var_sandbox_white_layers = tk.BooleanVar(value=True)
+        self.var_sandbox_black_hint = tk.BooleanVar(value=True)
+        self.var_sandbox_black_layers = tk.BooleanVar(value=True)
 
         self._build_ui()
         self._bind_drag_events()
@@ -100,6 +108,7 @@ class StatusBar(tk.Frame):
         # Bottom row: Key hints / latest pressed key action feedback
         bottom_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
         bottom_row.pack(fill=tk.X, padx=10, pady=(0, 4))
+        self.bottom_row = bottom_row
 
         self.lbl_key_log = tk.Label(
             bottom_row,
@@ -109,6 +118,29 @@ class StatusBar(tk.Frame):
             bg=config.COLOR_STATUS_BG
         )
         self.lbl_key_log.pack(side=tk.LEFT)
+
+        # The key-hint row is swapped for the four sandbox switches only while
+        # sandbox mode is active.  Normal play mode never shows them.
+        self.sandbox_frame = tk.Frame(bottom_row, bg=config.COLOR_STATUS_BG)
+        tk.Label(
+            self.sandbox_frame,
+            text="沙盒:",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        self._create_sandbox_check(
+            "白·提示", self.var_sandbox_white_hint
+        )
+        self._create_sandbox_check(
+            "白·风险/收益", self.var_sandbox_white_layers
+        )
+        self._create_sandbox_check(
+            "黑·提示", self.var_sandbox_black_hint
+        )
+        self._create_sandbox_check(
+            "黑·风险/收益", self.var_sandbox_black_layers
+        )
 
         # Third row: transparency slider + active overlay layer hint
         alpha_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
@@ -167,6 +199,54 @@ class StatusBar(tk.Frame):
         )
         self.lbl_overlay.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+    def _create_sandbox_check(self, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
+        cb = tk.Checkbutton(
+            self.sandbox_frame,
+            text=text,
+            variable=variable,
+            command=self._on_sandbox_toggle,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        cb.pack(side=tk.LEFT, padx=(0, 4))
+        return cb
+
+    def _on_sandbox_toggle(self) -> None:
+        if self.on_sandbox_change:
+            self.on_sandbox_change()
+
+    def set_sandbox_controls_visible(self, visible: bool) -> None:
+        """Show the four sandbox switches instead of the key-hint line."""
+        if visible:
+            if self.lbl_key_log.winfo_manager():
+                self.lbl_key_log.pack_forget()
+            if not self.sandbox_frame.winfo_manager():
+                self.sandbox_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        else:
+            if self.sandbox_frame.winfo_manager():
+                self.sandbox_frame.pack_forget()
+            if not self.lbl_key_log.winfo_manager():
+                self.lbl_key_log.pack(side=tk.LEFT)
+
+    def get_sandbox_switches(self) -> dict:
+        """Current state of the four sandbox switches."""
+        return {
+            "hint_white": bool(self.var_sandbox_white_hint.get()),
+            "layers_white": bool(self.var_sandbox_white_layers.get()),
+            "hint_black": bool(self.var_sandbox_black_hint.get()),
+            "layers_black": bool(self.var_sandbox_black_layers.get()),
+        }
+
     def _on_alpha_scale(self, value: str) -> None:
         """Called while the transparency slider is moved."""
         try:
@@ -194,7 +274,11 @@ class StatusBar(tk.Frame):
     def update_turn(self, turn_name: str, is_bottom_turn: bool) -> None:
         """Update current turn display."""
         color_prefix = "♙ " if "白棋" in turn_name else "♟ "
-        self.var_turn.set(f"{color_prefix}回合: {turn_name}")
+        # Compact form so the turn + mode + AI hint + eval all fit the 560px
+        # top row without labels colliding in sandbox/normal mode.
+        side_text = "我方/底部" if is_bottom_turn else "对手/顶部"
+        color_text = "白棋" if "白棋" in turn_name else "黑棋"
+        self.var_turn.set(f"{color_prefix}{color_text} · {side_text}")
         if is_bottom_turn:
             self.lbl_turn.config(fg=config.COLOR_STATUS_TEXT)
         else:
@@ -203,27 +287,52 @@ class StatusBar(tk.Frame):
     def update_mode(self, is_sandbox: bool) -> None:
         """Update sandbox/normal mode badge."""
         if is_sandbox:
-            self.var_mode.set("[自由沙盒编辑]")
+            # Keep the top row compact; the old 6-character badge squeezed the
+            # AI hint/eval labels out of the 560px-wide window.
+            self.var_mode.set("[沙盒]")
             self.lbl_mode.config(fg=config.COLOR_STATUS_WARNING)
         else:
-            self.var_mode.set("[对局模式]")
+            self.var_mode.set("[对局]")
             self.lbl_mode.config(fg=config.COLOR_STATUS_ACCENT)
 
-    def update_ai_analysis(self, best_move: Optional[str], eval_str: str, is_bottom_turn: bool) -> None:
+    def update_ai_analysis(
+        self,
+        best_move: Optional[str],
+        eval_str: str,
+        is_bottom_turn: bool,
+        sandbox: bool = False,
+        hint_enabled: bool = True,
+    ) -> None:
         """Update AI recommendation and evaluation text."""
-        self.var_eval.set(f"评分(白方): {eval_str}")
+        self.var_eval.set(f"白评: {eval_str}")
+        if sandbox:
+            if not hint_enabled:
+                self.var_ai_move.set("AI: 提示关闭")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
+            elif best_move:
+                if len(best_move) >= 4:
+                    move_display = f"{best_move[:2]}→{best_move[2:4]}"
+                else:
+                    move_display = best_move
+                self.var_ai_move.set(f"AI {move_display}")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_SUCCESS)
+            else:
+                self.var_ai_move.set("AI: 计算中")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
+            return
+
         if not is_bottom_turn:
-            self.var_ai_move.set("AI: 等待对手落子...")
+            self.var_ai_move.set("AI: 等待对手")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
         elif best_move:
             if len(best_move) >= 4:
-                move_display = f"{best_move[:2]} -> {best_move[2:4]}"
+                move_display = f"{best_move[:2]}→{best_move[2:4]}"
             else:
                 move_display = best_move
-            self.var_ai_move.set(f"AI推荐: {move_display}")
+            self.var_ai_move.set(f"AI {move_display}")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_SUCCESS)
         else:
-            self.var_ai_move.set("AI: 思考中...")
+            self.var_ai_move.set("AI: 计算中")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
 
     def show_key_action(self, key_name: str, action_desc: str) -> None:

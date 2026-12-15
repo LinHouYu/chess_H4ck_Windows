@@ -56,6 +56,13 @@ class BoardCanvas(tk.Canvas):
         self.move_scores: Dict[int, analysis.MoveScore] = {}
         self.move_scores_key: Optional[Tuple[str, str]] = None
         self.gain_layer_enabled: bool = True
+        # Sandbox-only per-color switches (set by the app from the status bar).
+        self.sandbox_layers_enabled: Dict[chess.Color, bool] = {
+            chess.WHITE: True,
+            chess.BLACK: True,
+        }
+        # Coalesce the stream of <Configure> events during a live resize.
+        self._resize_redraw_job: Optional[str] = None
 
         # Bindings
         self.bind("<Configure>", self._on_resize)
@@ -72,7 +79,14 @@ class BoardCanvas(tk.Canvas):
         return min(w, h) / 8.0
 
     def _on_resize(self, event) -> None:
-        """Redraw board when canvas size changes."""
+        """Schedule one redraw for a burst of <Configure> events."""
+        if self._resize_redraw_job is None:
+            self._resize_redraw_job = self.after(
+                config.RESIZE_REDRAW_MS, self._run_resize_redraw
+            )
+
+    def _run_resize_redraw(self) -> None:
+        self._resize_redraw_job = None
         self.redraw()
 
     # ------------------------------------------------------------------
@@ -110,6 +124,17 @@ class BoardCanvas(tk.Canvas):
         """Disable the gain layer (e.g. when Stockfish is unavailable)."""
         self.gain_layer_enabled = bool(enabled)
         self.redraw()
+
+    def set_sandbox_layers(
+        self, layers: Dict[chess.Color, bool], redraw: bool = True
+    ) -> None:
+        """Apply the sandbox per-color risk/gain visibility switches."""
+        self.sandbox_layers_enabled = {
+            chess.WHITE: bool(layers.get(chess.WHITE, True)),
+            chess.BLACK: bool(layers.get(chess.BLACK, True)),
+        }
+        if redraw:
+            self.redraw()
 
     def toggle_flip(self) -> bool:
         """Toggle board flip (Black on bottom vs White on bottom)."""
@@ -237,8 +262,7 @@ class BoardCanvas(tk.Canvas):
         cy: float,
         piece_symbol: str,
         font_size: int,
-        outline_px: int,
-        glow_px: int,
+        tags=("piece",),
     ) -> None:
         """Draw a filled chess glyph with a neon outline and soft outer glow."""
         # Use the solid silhouette for both colors so the fill (white / black)
@@ -255,71 +279,72 @@ class BoardCanvas(tk.Canvas):
             else config.COLOR_BLACK_PIECE_OUTLINE
         )
         glow = self._blend(config.COLOR_BOARD_BG, outline, 0.55)
-        font = ("Segoe UI Symbol", font_size, "normal")
-
-        # 8-direction pseudo stroke: Tk canvas text has no native outline.
-        # An outer dim ring fakes a neon glow, the inner ring is the bright
-        # fluorescent outline requested by the user.
-        directions = (
-            (-1, 0),
-            (1, 0),
-            (0, -1),
-            (0, 1),
-            (-1, -1),
-            (1, -1),
-            (-1, 1),
-            (1, 1),
-        )
-        for radius, color in ((glow_px, glow), (outline_px, outline)):
-            for dx, dy in directions:
-                self.create_text(
-                    cx + dx * radius,
-                    cy + dy * radius,
-                    text=glyph,
-                    font=font,
-                    fill=color,
-                    anchor="center",
-                    tags="piece",
-                )
-
+        # Use a slightly larger copy of the same glyph for the neon stroke
+        # instead of 16 offset copies.  The filled glyph covers the middle, so
+        # the visible result is the same neon rim with only ~3 canvas items per
+        # piece instead of 17.  This is the main redraw-speed optimisation.
+        core_size = font_size + max(2, int(round(font_size * 0.24)))
+        glow_size = font_size + max(3, int(round(font_size * 0.38)))
         self.create_text(
-            cx,
-            cy,
+            cx, cy,
             text=glyph,
-            font=font,
+            font=("Segoe UI Symbol", glow_size, "normal"),
+            fill=glow,
+            anchor="center",
+            tags=tags,
+        )
+        self.create_text(
+            cx, cy,
+            text=glyph,
+            font=("Segoe UI Symbol", core_size, "normal"),
+            fill=outline,
+            anchor="center",
+            tags=tags,
+        )
+        self.create_text(
+            cx, cy,
+            text=glyph,
+            font=("Segoe UI Symbol", font_size, "normal"),
             fill=fill,
             anchor="center",
-            tags="piece",
+            tags=tags,
         )
 
-    def _draw_outlined_text(
+    def _draw_badge_text(
         self,
         x: float,
         y: float,
         text: str,
         font,
         fill: str,
-        anchor: str = "se",
-        halo: str = config.COLOR_OVERLAY_TEXT_OUTLINE,
+        bg: str = "#0b0f16",
     ) -> None:
-        """Small high-contrast label placed on top of pieces/overlays."""
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
-            self.create_text(
-                x + dx,
-                y + dy,
-                text=text,
-                font=font,
-                fill=halo,
-                anchor=anchor,
-                tags="overlay_label",
-            )
+        """Small dark badge with one text item (2 canvas items total)."""
+        try:
+            font_pt = int(font[1])
+        except (TypeError, IndexError, ValueError):
+            font_pt = 9
+        font_px = max(8, int(round(font_pt * 1.33)))
+        text_w = max(font_px, int(round(len(text) * font_px * 0.60)))
+        pad_x = max(3, font_px // 4)
+        pad_y = max(2, font_px // 5)
+        w = text_w + 2 * pad_x
+        h = font_px + 2 * pad_y
+        x2, y2 = x, y
+        x1, y1 = x2 - w, y2 - h
+        self.create_rectangle(
+            x1, y1, x2, y2,
+            fill=bg,
+            outline="",
+            tags="overlay_label",
+        )
         self.create_text(
-            x,
-            y,
+            x2 - pad_x,
+            y2 - pad_y,
             text=text,
             font=font,
             fill=fill,
-            anchor=anchor,
+            anchor="se",
             tags="overlay_label",
         )
 
@@ -337,10 +362,13 @@ class BoardCanvas(tk.Canvas):
 
         board = self.board_state.get_board_copy()
         sandbox = self.board_state.sandbox_mode
+        allow_layers = (not sandbox) or bool(
+            self.sandbox_layers_enabled.get(board.turn, True)
+        )
 
         # ----- Determine which layer is visible -------------------------
         risk_map: Dict[int, analysis.SquareRisk] = {}
-        if not sandbox:
+        if allow_layers:
             try:
                 risk_map = analysis.compute_attack_map(board, board.turn)
             except Exception:
@@ -348,15 +376,15 @@ class BoardCanvas(tk.Canvas):
 
         playable_moves: List[chess.Move] = []
         if (
-            not sandbox
+            allow_layers
             and self.selected_square is not None
             and self.gain_layer_enabled
         ):
             playable_moves = analysis.get_legal_moves_from(board, self.selected_square)
 
         playable = bool(playable_moves)
-        show_attack = (not sandbox) and (not playable)
-        show_gains = (not sandbox) and playable
+        show_attack = allow_layers and (not playable)
+        show_gains = allow_layers and playable
 
         target_squares = {move.to_square for move in playable_moves}
 
@@ -473,8 +501,6 @@ class BoardCanvas(tk.Canvas):
         # ----- 6. Pieces -------------------------------------------------
         # Keep the glyph + neon halo comfortably inside one square.
         piece_font_size = max(10, int(sq_size * 0.42))
-        outline_px = max(2, int(round(sq_size * 0.028)))
-        glow_px = max(3, int(round(sq_size * 0.045)))
 
         for (f, r), piece_sym in self.board_state.grid.items():
             if not piece_sym:
@@ -487,13 +513,14 @@ class BoardCanvas(tk.Canvas):
             x1, y1, x2, y2 = self.get_pixel_from_square(f, r)
             cx = (x1 + x2) / 2.0
             cy = (y1 + y2) / 2.0
-            self._draw_piece(cx, cy, piece_sym, piece_font_size, outline_px, glow_px)
+            self._draw_piece(cx, cy, piece_sym, piece_font_size)
 
         # ----- 7. Dragged piece following cursor ------------------------
         if self.dragged_piece and self.drag_current_pos:
             cx, cy = self.drag_current_pos
             self._draw_piece(
-                cx, cy, self.dragged_piece, piece_font_size, outline_px, glow_px
+                cx, cy, self.dragged_piece, piece_font_size,
+                tags=("piece", "drag_piece"),
             )
 
         # ----- 8. Overlay labels (always on top of pieces) --------------
@@ -504,7 +531,7 @@ class BoardCanvas(tk.Canvas):
                 file_idx = chess.square_file(square)
                 rank_idx = chess.square_rank(square)
                 x1, y1, x2, y2 = self.get_pixel_from_square(file_idx, rank_idx)
-                self._draw_outlined_text(
+                self._draw_badge_text(
                     x2 - 3,
                     y2 - 2,
                     str(info.attacker_count),
@@ -525,7 +552,7 @@ class BoardCanvas(tk.Canvas):
                         label = "?"
                 else:
                     label = "…"
-                self._draw_outlined_text(
+                self._draw_badge_text(
                     x2 - 3,
                     y2 - 2,
                     label,
@@ -656,8 +683,14 @@ class BoardCanvas(tk.Canvas):
             dy = event.y - self.drag_start_pos[1]
             if dx * dx + dy * dy > 16:  # Moved more than 4 pixels
                 self.drag_moved = True
+            # Only move the already-drawn dragged piece; recreating the whole
+            # board here is what made dragging feel laggy before.
+            if self.drag_current_pos is not None:
+                px, py = self.drag_current_pos
+                move_x, move_y = event.x - px, event.y - py
+                if move_x or move_y:
+                    self.move("drag_piece", move_x, move_y)
             self.drag_current_pos = (event.x, event.y)
-            self.redraw()
 
     def _on_mouse_up(self, event) -> None:
         if self.dragged_piece and self.drag_start_sq:

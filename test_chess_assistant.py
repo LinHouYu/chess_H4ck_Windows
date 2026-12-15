@@ -40,6 +40,24 @@ class TestBoardState(unittest.TestCase):
         self.assertEqual(self.bs.get_piece(4, 1), 'P')
         self.assertIsNone(self.bs.get_piece(4, 3))
 
+    def test_fen_tracks_undo_reset_and_turn_toggle(self):
+        """The engine must never analyze a stale position after these actions."""
+        start_fen = self.bs.get_fen()
+        self.bs.move_piece((4, 1), (4, 3))
+        self.assertNotEqual(self.bs.get_fen(), start_fen)
+
+        self.bs.undo()
+        self.assertEqual(self.bs.get_fen(), start_fen)
+
+        self.bs.toggle_turn()
+        self.assertIn(" b ", self.bs.get_fen())
+        self.bs.toggle_turn()
+        self.assertIn(" w ", self.bs.get_fen())
+
+        self.bs.move_piece((4, 1), (4, 3))
+        self.bs.reset()
+        self.assertEqual(self.bs.get_fen(), start_fen)
+
     def test_forced_toggle_turn(self):
         self.assertEqual(self.bs.turn, chess.WHITE)
         self.bs.toggle_turn()
@@ -181,6 +199,33 @@ class TestEngineWorker(unittest.TestCase):
             "Move score test passed:",
             {chess.square_name(k): v.label for k, v in scores.items()},
         )
+
+    def test_best_move_available_regardless_of_bottom_flag(self):
+        """The UI gates hint visibility itself (sandbox switches / F flip)."""
+        if not os.path.exists(STOCKFISH_PATH):
+            self.skipTest("Stockfish binary not found")
+
+        results = []
+        worker = EngineWorker(callback=lambda *args: results.append(args))
+        self.assertTrue(worker.start())
+        bs = BoardState()
+        # False used to mean "don't calculate a best move"; now the worker
+        # always reports the side-to-move best move and the UI decides whether
+        # to display it.
+        worker.request_analysis(bs.get_fen(), False)
+
+        import time
+        for _ in range(100):
+            if results:
+                break
+            time.sleep(0.05)
+
+        worker.stop()
+        self.assertTrue(results, "analysis callback was not called")
+        best_move, _eval_str, from_sq, to_sq = results[-1]
+        self.assertIsNotNone(best_move)
+        self.assertIsNotNone(from_sq)
+        self.assertIsNotNone(to_sq)
 
 
 class TestEngineQueuePolicy(unittest.TestCase):

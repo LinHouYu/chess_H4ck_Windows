@@ -85,6 +85,10 @@ class ChessOverlayApp(tk.Tk):
         self._score_request_id = 0
         self._active_score_request_id: Optional[int] = None
         self._active_score_key: Optional[Tuple[str, str]] = None
+        # Latest main analysis for the current position.  Storing it lets the
+        # sandbox-hint switches and F flip show/hide the hint instantly without
+        # another engine search.
+        self._analysis_cache: Optional[tuple] = None
 
         # Build UI Components
         self.status_bar = StatusBar(
@@ -93,6 +97,7 @@ class ChessOverlayApp(tk.Tk):
             on_drag_motion=self._on_drag_motion,
             on_alpha_change=self._set_window_alpha,
             initial_alpha=self.window_alpha,
+            on_sandbox_change=self._on_sandbox_switch_change,
         )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -103,6 +108,7 @@ class ChessOverlayApp(tk.Tk):
             on_selection_change=self._on_selection_change,
         )
         self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self._sync_sandbox_switches_to_canvas(redraw=False)
 
         # Bottom Resize Grip Handle
         self._create_resize_grip()
@@ -200,7 +206,6 @@ class ChessOverlayApp(tk.Tk):
         self.win_width = new_size
         self.win_height = self.status_height + new_size
         self.geometry(f"{self.win_width}x{self.win_height}+{self.win_x}+{self.win_y}")
-        self.canvas.redraw()
 
     # ------------------------------------------------------------------
     # Keyboard Shortcuts
@@ -240,12 +245,16 @@ class ChessOverlayApp(tk.Tk):
     def _on_key_sandbox(self, event=None) -> None:
         """Toggle sandbox edit mode."""
         is_sandbox = self.board_state.toggle_sandbox()
+        # The four per-color switches are only shown in sandbox mode.
+        self.status_bar.set_sandbox_controls_visible(is_sandbox)
+        self._sync_sandbox_switches_to_canvas(redraw=False)
         self.canvas.clear_selection()
         self.canvas.redraw()
         self.status_bar.update_mode(is_sandbox)
         mode_text = "开启自由沙盒编辑 (右键可删子)" if is_sandbox else "关闭沙盒，进入对局模式"
         self.status_bar.show_key_action("M", mode_text)
         self._trigger_analysis()
+        self._render_analysis_ui()
 
     def _on_key_toggle_turn(self, event=None) -> None:
         """Force toggle active turn (White <-> Black)."""
@@ -255,6 +264,7 @@ class ChessOverlayApp(tk.Tk):
         turn_name = self.board_state.get_turn_name()
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
         self.status_bar.show_key_action("T", f"强制切换回合为: {turn_name}")
+        self.canvas.clear_ai_recommendation()
         self._trigger_analysis()
 
     def _on_key_flip_board(self, event=None) -> None:
@@ -265,6 +275,10 @@ class ChessOverlayApp(tk.Tk):
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
         flipped_text = "黑棋在下 (我方执黑)" if is_flipped else "白棋在下 (我方执白)"
         self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
+        # Flipping changes which side counts as "bottom" in normal mode; the
+        # cached analysis already contains the side-to-move best move, so only
+        # the visibility needs to be refreshed.
+        self._render_analysis_ui()
 
     def _on_key_undo(self, event=None) -> None:
         """Undo last move / previous state."""
@@ -353,6 +367,70 @@ class ChessOverlayApp(tk.Tk):
     def _set_overlay_hint(self, text: str, color: Optional[str] = None) -> None:
         self.status_bar.update_overlay_hint(text, color)
 
+    # ------------------------------------------------------------------
+    # Sandbox-only per-color switches
+    # ------------------------------------------------------------------
+
+    def _sandbox_switches(self) -> dict:
+        return self.status_bar.get_sandbox_switches()
+
+    def _sandbox_layers_map(self) -> dict:
+        switches = self._sandbox_switches()
+        return {
+            chess.WHITE: switches["layers_white"],
+            chess.BLACK: switches["layers_black"],
+        }
+
+    def _sync_sandbox_switches_to_canvas(self, redraw: bool = False) -> None:
+        self.canvas.set_sandbox_layers(self._sandbox_layers_map(), redraw=redraw)
+
+    def _hint_visible_for_current_state(self) -> bool:
+        if self.board_state.sandbox_mode:
+            switches = self._sandbox_switches()
+            if self.board_state.turn == chess.WHITE:
+                return switches["hint_white"]
+            return switches["hint_black"]
+        return self.board_state.is_bottom_turn()
+
+    def _layers_enabled_for_current_state(self) -> bool:
+        if self.board_state.sandbox_mode:
+            switches = self._sandbox_switches()
+            if self.board_state.turn == chess.WHITE:
+                return switches["layers_white"]
+            return switches["layers_black"]
+        return True
+
+    def _render_analysis_ui(self) -> None:
+        """Refresh the AI hint/status from the cached analysis of this FEN."""
+        cache = self._analysis_cache
+        if cache is None:
+            return
+        fen, best_move, eval_str, from_sq, to_sq = cache
+        if fen != self.board_state.get_fen():
+            return
+
+        hint_visible = self._hint_visible_for_current_state()
+        self.status_bar.update_ai_analysis(
+            best_move,
+            eval_str,
+            self.board_state.is_bottom_turn(),
+            sandbox=self.board_state.sandbox_mode,
+            hint_enabled=hint_visible,
+        )
+        if hint_visible and best_move and from_sq and to_sq:
+            self.canvas.set_ai_recommendation(from_sq, to_sq)
+        else:
+            self.canvas.clear_ai_recommendation()
+
+    def _on_sandbox_switch_change(self) -> None:
+        """One of the four sandbox checkboxes changed."""
+        if not self.board_state.sandbox_mode:
+            return
+        self._sync_sandbox_switches_to_canvas(redraw=True)
+        self._render_analysis_ui()
+        # Refresh the selected piece's gain request (or the off-layer hint).
+        self._on_selection_change(self.canvas.selected_square)
+
     def _on_selection_change(self, square: Optional[Tuple[int, int]]) -> None:
         """React to a piece being selected/deselected on the board."""
         # Invalidate any in-flight score request and discard cached scores.
@@ -361,8 +439,10 @@ class ChessOverlayApp(tk.Tk):
         self.engine_worker.cancel_move_scores()
         self.canvas.clear_move_scores(redraw=False)
 
-        if self.board_state.sandbox_mode:
-            self._set_overlay_hint("叠加层关闭 (沙盒模式)")
+        if self.board_state.sandbox_mode and not self._layers_enabled_for_current_state():
+            self._set_overlay_hint(
+                "沙盒: 该方风险/收益已关闭", config.COLOR_STATUS_MUTED
+            )
             return
 
         if not self.engine_worker.is_running:
@@ -529,9 +609,11 @@ class ChessOverlayApp(tk.Tk):
         from_sq: Optional[str],
         to_sq: Optional[str],
     ) -> None:
-        is_bottom = self.board_state.is_bottom_turn()
-        self.status_bar.update_ai_analysis(best_move, eval_str, is_bottom)
-        if is_bottom and from_sq and to_sq:
-            self.canvas.set_ai_recommendation(from_sq, to_sq)
-        else:
-            self.canvas.clear_ai_recommendation()
+        self._analysis_cache = (
+            self.board_state.get_fen(),
+            best_move,
+            eval_str,
+            from_sq,
+            to_sq,
+        )
+        self._render_analysis_ui()

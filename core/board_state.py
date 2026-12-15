@@ -79,7 +79,6 @@ class BoardState:
             castling = "-"
 
         fen = f"{'/'.join(fen_rows)} {turn_str} {castling} - 0 1"
-        self._current_fen = fen
         try:
             self._board = chess.Board(fen)
         except Exception:
@@ -99,9 +98,10 @@ class BoardState:
 
     def get_fen(self) -> str:
         """Get the current FEN string."""
-        if hasattr(self, '_current_fen') and self._current_fen:
-            return self._current_fen
         try:
+            # Always read from the live board object.  The old cached FEN was
+            # not updated by reset()/undo()/toggle_turn(), so the engine could
+            # analyze a previous position after those actions.
             return self._board.fen()
         except Exception:
             return "8/8/8/8/8/8/8/8 w - - 0 1"

@@ -271,10 +271,13 @@ class EngineWorker:
                 elif white_score.score() is not None:
                     eval_str = f"{white_score.score() / 100.0:+.2f}"
 
-            if is_bottom_turn:
-                pv = info.get("pv") or []
-                if pv:
-                    best_move = pv[0].uci()
+            # Always extract the PV's first move.  The UI decides whether to
+            # show it (normal mode: only for the bottom side; sandbox mode: per
+            # color switch), so switching those toggles or flipping the board
+            # never needs another engine search.
+            pv = info.get("pv") or []
+            if pv:
+                best_move = pv[0].uci()
 
             if best_move and len(best_move) >= 4:
                 from_sq = best_move[:2]

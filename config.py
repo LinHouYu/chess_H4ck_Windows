@@ -43,6 +43,8 @@ MIN_WINDOW_ALPHA = 0.25
 MAX_WINDOW_ALPHA = 1.0
 MIN_BOARD_SIZE = 240
 MAX_BOARD_SIZE = 1200
+# Minimum interval between board redraws while the window is being resized.
+RESIZE_REDRAW_MS = 16
 
 # Colors
 COLOR_STATUS_BG = "#18181b"          # Slate dark for top status bar
