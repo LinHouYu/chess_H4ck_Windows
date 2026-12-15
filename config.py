@@ -81,9 +81,10 @@ UNICODE_PIECES = {
 
 # Piece Colors
 COLOR_WHITE_PIECE = "#ffffff"
-COLOR_BLACK_PIECE = "#05070a"
-COLOR_WHITE_PIECE_OUTLINE = "#111827"
-COLOR_BLACK_PIECE_OUTLINE = "#f8fafc"
+COLOR_BLACK_PIECE = "#000000"
+# Neon outlines: white pieces get neon pink, black pieces get neon blue.
+COLOR_WHITE_PIECE_OUTLINE = "#ff3dda"
+COLOR_BLACK_PIECE_OUTLINE = "#00e5ff"
 COLOR_PIECE_OUTLINE = "#000000"      # Kept for backwards compatibility
 
 # Overlay colors (attack-risk layer / move-gain layer)

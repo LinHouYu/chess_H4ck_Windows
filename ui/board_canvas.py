@@ -238,11 +238,15 @@ class BoardCanvas(tk.Canvas):
         piece_symbol: str,
         font_size: int,
         outline_px: int,
+        glow_px: int,
     ) -> None:
-        """Draw one solid chess glyph with a thick contrasting outline."""
-        # Classic hollow white glyphs + solid black glyphs.  The thick
-        # contrasting outline keeps both sides readable on the dark board.
-        glyph = config.UNICODE_PIECES.get(piece_symbol, piece_symbol)
+        """Draw a filled chess glyph with a neon outline and soft outer glow."""
+        # Use the solid silhouette for both colors so the fill (white / black)
+        # is clearly visible; the side is also encoded by the neon outline:
+        # white pieces = neon pink, black pieces = neon blue.
+        glyph = config.UNICODE_PIECES.get(
+            piece_symbol.lower(), config.UNICODE_PIECES.get(piece_symbol, piece_symbol)
+        )
         is_white = piece_symbol.isupper()
         fill = config.COLOR_WHITE_PIECE if is_white else config.COLOR_BLACK_PIECE
         outline = (
@@ -250,29 +254,33 @@ class BoardCanvas(tk.Canvas):
             if is_white
             else config.COLOR_BLACK_PIECE_OUTLINE
         )
+        glow = self._blend(config.COLOR_BOARD_BG, outline, 0.55)
         font = ("Segoe UI Symbol", font_size, "normal")
 
         # 8-direction pseudo stroke: Tk canvas text has no native outline.
-        offsets = (
-            (-outline_px, 0),
-            (outline_px, 0),
-            (0, -outline_px),
-            (0, outline_px),
-            (-outline_px, -outline_px),
-            (outline_px, -outline_px),
-            (-outline_px, outline_px),
-            (outline_px, outline_px),
+        # An outer dim ring fakes a neon glow, the inner ring is the bright
+        # fluorescent outline requested by the user.
+        directions = (
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
         )
-        for dx, dy in offsets:
-            self.create_text(
-                cx + dx,
-                cy + dy,
-                text=glyph,
-                font=font,
-                fill=outline,
-                anchor="center",
-                tags="piece",
-            )
+        for radius, color in ((glow_px, glow), (outline_px, outline)):
+            for dx, dy in directions:
+                self.create_text(
+                    cx + dx * radius,
+                    cy + dy * radius,
+                    text=glyph,
+                    font=font,
+                    fill=color,
+                    anchor="center",
+                    tags="piece",
+                )
 
         self.create_text(
             cx,
@@ -463,8 +471,10 @@ class BoardCanvas(tk.Canvas):
             )
 
         # ----- 6. Pieces -------------------------------------------------
-        piece_font_size = max(10, int(sq_size * 0.56))
-        outline_px = max(1, int(round(sq_size * 0.03)))
+        # Keep the glyph + neon halo comfortably inside one square.
+        piece_font_size = max(10, int(sq_size * 0.42))
+        outline_px = max(2, int(round(sq_size * 0.028)))
+        glow_px = max(3, int(round(sq_size * 0.045)))
 
         for (f, r), piece_sym in self.board_state.grid.items():
             if not piece_sym:
@@ -477,12 +487,14 @@ class BoardCanvas(tk.Canvas):
             x1, y1, x2, y2 = self.get_pixel_from_square(f, r)
             cx = (x1 + x2) / 2.0
             cy = (y1 + y2) / 2.0
-            self._draw_piece(cx, cy, piece_sym, piece_font_size, outline_px)
+            self._draw_piece(cx, cy, piece_sym, piece_font_size, outline_px, glow_px)
 
         # ----- 7. Dragged piece following cursor ------------------------
         if self.dragged_piece and self.drag_current_pos:
             cx, cy = self.drag_current_pos
-            self._draw_piece(cx, cy, self.dragged_piece, piece_font_size, outline_px)
+            self._draw_piece(
+                cx, cy, self.dragged_piece, piece_font_size, outline_px, glow_px
+            )
 
         # ----- 8. Overlay labels (always on top of pieces) --------------
         overlay_font_size = max(7, int(sq_size * 0.13))
