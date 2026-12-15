@@ -106,6 +106,10 @@ class BoardState:
         except Exception:
             return "8/8/8/8/8/8/8/8 w - - 0 1"
 
+    def get_board_copy(self) -> chess.Board:
+        """Return a snapshot of the internal board for read-only analysis."""
+        return self._board.copy(stack=False)
+
     def get_piece(self, file_idx: int, rank_idx: int) -> Optional[str]:
         """Get piece symbol at (file, rank) or None."""
         return self.grid.get((file_idx, rank_idx))

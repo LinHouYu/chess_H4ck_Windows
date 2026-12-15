@@ -144,6 +144,72 @@ class TestEngineWorker(unittest.TestCase):
         self.assertIsNotNone(to_sq)
         print(f"Engine test passed! Best move: {best_move}, Eval: {eval_str}")
 
+    def test_move_scores_for_selected_piece(self):
+        if not os.path.exists(STOCKFISH_PATH):
+            self.skipTest("Stockfish binary not found")
+
+        results = []
+        worker = EngineWorker(move_score_callback=lambda *args: results.append(args))
+        self.assertTrue(worker.start())
+
+        bs = BoardState()
+        moves = [
+            move.uci()
+            for move in bs.get_board_copy().legal_moves
+            if move.from_square == chess.G1
+        ]
+        worker.request_move_scores(bs.get_fen(), "g1", moves, 77)
+
+        import time
+        for _ in range(100):
+            if results:
+                break
+            time.sleep(0.05)
+
+        worker.stop()
+        self.assertTrue(results, "move-score callback was not called")
+        request_id, fen, from_sq, scores, error = results[-1]
+        self.assertEqual(request_id, 77)
+        self.assertEqual(fen, bs.get_fen())
+        self.assertEqual(from_sq, "g1")
+        self.assertIsNone(error)
+        self.assertEqual(set(scores.keys()), {chess.F3, chess.H3})
+        for square, score in scores.items():
+            self.assertEqual(score.to_square, square)
+            self.assertTrue(score.cp is not None or score.mate is not None)
+        print(
+            "Move score test passed:",
+            {chess.square_name(k): v.label for k, v in scores.items()},
+        )
+
+
+class TestEngineQueuePolicy(unittest.TestCase):
+    @staticmethod
+    def _tasks(worker):
+        return list(worker._queue.queue)
+
+    def test_score_request_keeps_pending_analysis(self):
+        worker = EngineWorker()
+        worker.request_analysis("fen-1", True)
+        worker.request_move_scores("fen-1", "g1", ["g1f3"], 1)
+        self.assertEqual([task[0] for task in self._tasks(worker)], ["analysis", "move_scores"])
+
+        # A newer score request replaces the old one but keeps the analysis.
+        worker.request_move_scores("fen-1", "g1", ["g1h3"], 2)
+        tasks = self._tasks(worker)
+        self.assertEqual([task[0] for task in tasks], ["analysis", "move_scores"])
+        self.assertEqual(tasks[-1][-1], 2)
+
+        worker.cancel_move_scores()
+        self.assertEqual([task[0] for task in self._tasks(worker)], ["analysis"])
+
+        # A new position makes any pending score request stale.
+        worker.request_move_scores("fen-2", "g2", ["g2g3"], 3)
+        worker.request_analysis("fen-2", False)
+        tasks = self._tasks(worker)
+        self.assertEqual([task[0] for task in tasks], ["analysis"])
+        self.assertEqual(tasks[0][1], "fen-2")
+
 
 if __name__ == "__main__":
     unittest.main()

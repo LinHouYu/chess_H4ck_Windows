@@ -1,26 +1,42 @@
 """
 Chessboard Canvas component.
-Renders transparent/semi-transparent board background, solid black grid lines,
-properly scaled Unicode chess pieces (not bolded, padded within cells),
-interactive drag-and-drop piece movement, and AI recommendation overlays.
+Renders a high-contrast board with clearly distinguishable white and black
+pieces, interactive drag-and-drop movement, AI recommendation overlays and the
+two analysis layers:
+
+* attack-risk layer  — shown while no playable piece is selected: every square
+  attacked by the opponent gets a heat tint and the number of enemy attackers.
+* move-gain layer    — shown while a piece of the side to move is selected:
+  every legal destination gets the engine's score after that move.
 """
 import math
 import tkinter as tk
-from typing import Callable, Optional, Tuple, Dict
+from typing import Callable, Optional, Tuple, Dict, List
+
+import chess
+
 import config
 from core.board_state import BoardState
+from core import analysis
 
 
 class BoardCanvas(tk.Canvas):
-    def __init__(self, parent, board_state: BoardState, on_move_callback: Callable[[Tuple[int, int], Tuple[int, int]], None]):
+    def __init__(
+        self,
+        parent,
+        board_state: BoardState,
+        on_move_callback: Callable[[Tuple[int, int], Tuple[int, int]], None],
+        on_selection_change: Optional[Callable[[Optional[Tuple[int, int]]], None]] = None,
+    ):
         super().__init__(
             parent,
             bg=config.COLOR_BOARD_BG,
             highlightthickness=0,
-            bd=0
+            bd=0,
         )
         self.board_state = board_state
         self.on_move_callback = on_move_callback
+        self.on_selection_change = on_selection_change
 
         # Visual state
         self.flipped: bool = False
@@ -28,10 +44,18 @@ class BoardCanvas(tk.Canvas):
         self.dragged_piece: Optional[str] = None
         self.drag_start_sq: Optional[Tuple[int, int]] = None
         self.drag_current_pos: Optional[Tuple[int, int]] = None
+        self.drag_start_pos: Optional[Tuple[int, int]] = None
+        self.drag_moved: bool = False
 
         # AI Recommendation overlay
         self.ai_from_sq: Optional[str] = None
         self.ai_to_sq: Optional[str] = None
+
+        # Per-destination engine scores for the currently selected piece.
+        # Key: (fen, from_square_algebraic); value: {to_square: MoveScore}.
+        self.move_scores: Dict[int, analysis.MoveScore] = {}
+        self.move_scores_key: Optional[Tuple[str, str]] = None
+        self.gain_layer_enabled: bool = True
 
         # Bindings
         self.bind("<Configure>", self._on_resize)
@@ -51,6 +75,10 @@ class BoardCanvas(tk.Canvas):
         """Redraw board when canvas size changes."""
         self.redraw()
 
+    # ------------------------------------------------------------------
+    # Public visual-state API
+    # ------------------------------------------------------------------
+
     def set_ai_recommendation(self, from_sq: Optional[str], to_sq: Optional[str]) -> None:
         """Update AI recommended move overlay."""
         self.ai_from_sq = from_sq
@@ -63,11 +91,75 @@ class BoardCanvas(tk.Canvas):
         self.ai_to_sq = None
         self.redraw()
 
+    def set_move_scores(
+        self, fen: str, from_square: str, scores: Optional[Dict[int, analysis.MoveScore]]
+    ) -> None:
+        """Store the completed score map for one selection and repaint."""
+        self.move_scores_key = (fen, from_square)
+        self.move_scores = dict(scores or {})
+        self.redraw()
+
+    def clear_move_scores(self, redraw: bool = True) -> None:
+        """Drop the cached per-destination scores."""
+        self.move_scores_key = None
+        self.move_scores = {}
+        if redraw:
+            self.redraw()
+
+    def set_gain_layer_enabled(self, enabled: bool) -> None:
+        """Disable the gain layer (e.g. when Stockfish is unavailable)."""
+        self.gain_layer_enabled = bool(enabled)
+        self.redraw()
+
     def toggle_flip(self) -> bool:
         """Toggle board flip (Black on bottom vs White on bottom)."""
         self.flipped = not self.flipped
         self.redraw()
         return self.flipped
+
+    # ------------------------------------------------------------------
+    # Selection helpers
+    # ------------------------------------------------------------------
+
+    def _notify_selection(self) -> None:
+        if self.on_selection_change is not None:
+            self.on_selection_change(self.selected_square)
+
+    def _reset_drag_state(self) -> None:
+        self.dragged_piece = None
+        self.drag_start_sq = None
+        self.drag_current_pos = None
+        self.drag_start_pos = None
+        self.drag_moved = False
+
+    def _start_drag(self, square: Tuple[int, int], piece: str, event) -> None:
+        self.drag_start_sq = square
+        self.dragged_piece = piece
+        self.drag_start_pos = (event.x, event.y)
+        self.drag_current_pos = (event.x, event.y)
+        self.drag_moved = False
+
+    def clear_selection(self) -> None:
+        """Clear the selected piece (also called by the app on resets)."""
+        self.selected_square = None
+        self._reset_drag_state()
+        self.clear_move_scores(redraw=False)
+        self.redraw()
+        self._notify_selection()
+
+    def select_square(self, square: Optional[Tuple[int, int]]) -> None:
+        """Programmatically select a square (used by tests / screenshots)."""
+        if square is not None and self.board_state.get_piece(*square) is None:
+            return
+        self.selected_square = square
+        self._reset_drag_state()
+        self.clear_move_scores(redraw=False)
+        self.redraw()
+        self._notify_selection()
+
+    # ------------------------------------------------------------------
+    # Coordinate helpers
+    # ------------------------------------------------------------------
 
     def get_square_from_pixel(self, px: int, py: int) -> Optional[Tuple[int, int]]:
         """Convert canvas pixel coordinate to (file, rank) indices 0-7."""
@@ -105,65 +197,272 @@ class BoardCanvas(tk.Canvas):
         y2 = y1 + sq_size
         return x1, y1, x2, y2
 
+    # ------------------------------------------------------------------
+    # Drawing helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _hex_to_rgb(color: str) -> Tuple[int, int, int]:
+        value = color.lstrip("#")
+        if len(value) == 3:
+            value = "".join(ch * 2 for ch in value)
+        return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+
+    @classmethod
+    def _blend(cls, color_from: str, color_to: str, amount: float) -> str:
+        """Blend two hex colors. amount=0 -> from, amount=1 -> to."""
+        amount = max(0.0, min(1.0, amount))
+        r1, g1, b1 = cls._hex_to_rgb(color_from)
+        r2, g2, b2 = cls._hex_to_rgb(color_to)
+        r = int(round(r1 + (r2 - r1) * amount))
+        g = int(round(g1 + (g2 - g1) * amount))
+        b = int(round(b1 + (b2 - b1) * amount))
+        return f"#{r:02x}{g:02x}{b:02x}"
+
+    @staticmethod
+    def _risk_fill(base: str, risk: float) -> str:
+        risk_color = BoardCanvas._blend(config.COLOR_RISK_LOW, config.COLOR_RISK_HIGH, risk)
+        return BoardCanvas._blend(base, risk_color, 0.20 + 0.55 * risk)
+
+    @staticmethod
+    def _gain_fill(base: str, tier: int) -> str:
+        tier = max(0, min(len(config.COLOR_GAIN_TIERS) - 1, tier))
+        return BoardCanvas._blend(base, config.COLOR_GAIN_TIERS[tier], 0.48)
+
+    def _draw_piece(
+        self,
+        cx: float,
+        cy: float,
+        piece_symbol: str,
+        font_size: int,
+        outline_px: int,
+    ) -> None:
+        """Draw one solid chess glyph with a thick contrasting outline."""
+        glyph = config.UNICODE_SOLID_PIECES.get(
+            piece_symbol, config.UNICODE_PIECES.get(piece_symbol, piece_symbol)
+        )
+        is_white = piece_symbol.isupper()
+        fill = config.COLOR_WHITE_PIECE if is_white else config.COLOR_BLACK_PIECE
+        outline = (
+            config.COLOR_WHITE_PIECE_OUTLINE
+            if is_white
+            else config.COLOR_BLACK_PIECE_OUTLINE
+        )
+        font = ("Segoe UI Symbol", font_size, "normal")
+
+        # 8-direction pseudo stroke: Tk canvas text has no native outline.
+        offsets = (
+            (-outline_px, 0),
+            (outline_px, 0),
+            (0, -outline_px),
+            (0, outline_px),
+            (-outline_px, -outline_px),
+            (outline_px, -outline_px),
+            (-outline_px, outline_px),
+            (outline_px, outline_px),
+        )
+        for dx, dy in offsets:
+            self.create_text(
+                cx + dx,
+                cy + dy,
+                text=glyph,
+                font=font,
+                fill=outline,
+                anchor="center",
+                tags="piece",
+            )
+
+        self.create_text(
+            cx,
+            cy,
+            text=glyph,
+            font=font,
+            fill=fill,
+            anchor="center",
+            tags="piece",
+        )
+
+    def _draw_outlined_text(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        font,
+        fill: str,
+        anchor: str = "se",
+        halo: str = config.COLOR_OVERLAY_TEXT_OUTLINE,
+    ) -> None:
+        """Small high-contrast label placed on top of pieces/overlays."""
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+            self.create_text(
+                x + dx,
+                y + dy,
+                text=text,
+                font=font,
+                fill=halo,
+                anchor=anchor,
+                tags="overlay_label",
+            )
+        self.create_text(
+            x,
+            y,
+            text=text,
+            font=font,
+            fill=fill,
+            anchor=anchor,
+            tags="overlay_label",
+        )
+
+    # ------------------------------------------------------------------
+    # Main redraw
+    # ------------------------------------------------------------------
+
     def redraw(self) -> None:
-        """Full redraw of the board grid, highlights, pieces, and overlays."""
+        """Full redraw of board, layers, highlights, pieces and labels."""
         self.delete("all")
 
         sq_size = self.square_size
         if sq_size <= 0:
             return
 
-        # 1. Draw subtle checkered squares & solid pure black grid lines
+        board = self.board_state.get_board_copy()
+        sandbox = self.board_state.sandbox_mode
+
+        # ----- Determine which layer is visible -------------------------
+        risk_map: Dict[int, analysis.SquareRisk] = {}
+        if not sandbox:
+            try:
+                risk_map = analysis.compute_attack_map(board, board.turn)
+            except Exception:
+                risk_map = {}
+
+        playable_moves: List[chess.Move] = []
+        if (
+            not sandbox
+            and self.selected_square is not None
+            and self.gain_layer_enabled
+        ):
+            playable_moves = analysis.get_legal_moves_from(board, self.selected_square)
+
+        playable = bool(playable_moves)
+        show_attack = (not sandbox) and (not playable)
+        show_gains = (not sandbox) and playable
+
+        target_squares = {move.to_square for move in playable_moves}
+
+        scores_ready = False
+        score_map: Dict[int, analysis.MoveScore] = {}
+        best_score: Optional[analysis.MoveScore] = None
+        if show_gains and self.selected_square is not None:
+            from_alg = BoardState.coords_to_algebraic(*self.selected_square)
+            current_key = (self.board_state.get_fen(), from_alg)
+            scores_ready = self.move_scores_key == current_key
+            if scores_ready:
+                score_map = self.move_scores
+                if score_map:
+                    best_score = max(score_map.values(), key=lambda item: item.sort_key)
+
+        # ----- 1. Square backgrounds + layer tints ----------------------
         for r in range(8):
             for f in range(8):
                 x1, y1, x2, y2 = self.get_pixel_from_square(f, r)
                 is_light = (f + r) % 2 != 0
+                base = config.COLOR_SQUARE_LIGHT if is_light else config.COLOR_SQUARE_DARK
+                fill = base
+                square = chess.square(f, r)
 
-                # Subtle square fill
-                fill_color = "#111115" if not is_light else "#222228"
+                if show_attack and square in risk_map:
+                    fill = self._risk_fill(base, risk_map[square].risk)
+                elif show_gains and square in target_squares:
+                    if scores_ready and square in score_map:
+                        candidate = score_map[square]
+                        if best_score is not None:
+                            tier = analysis.quality_tier(
+                                candidate.cp,
+                                candidate.mate,
+                                best_score.cp,
+                                best_score.mate,
+                            )
+                        else:
+                            tier = 2
+                        fill = self._gain_fill(base, tier)
+                    else:
+                        fill = self._blend(base, config.COLOR_GAIN_PENDING, 0.22)
+
                 self.create_rectangle(
                     x1, y1, x2, y2,
-                    fill=fill_color,
+                    fill=fill,
                     outline="",
-                    tags="board_bg"
+                    tags="board_bg",
                 )
 
-        # 2. Draw solid black grid lines (sharp 2px pure black)
+        # ----- 2. Grid lines --------------------------------------------
+        line_width = 2 if sq_size >= 42 else 1
         for i in range(9):
             pos = i * sq_size
-            # Vertical line
-            self.create_line(pos, 0, pos, 8 * sq_size, fill=config.COLOR_BOARD_LINE, width=2)
-            # Horizontal line
-            self.create_line(0, pos, 8 * sq_size, pos, fill=config.COLOR_BOARD_LINE, width=2)
+            self.create_line(
+                pos, 0, pos, 8 * sq_size,
+                fill=config.COLOR_BOARD_LINE,
+                width=line_width,
+            )
+            self.create_line(
+                0, pos, 8 * sq_size, pos,
+                fill=config.COLOR_BOARD_LINE,
+                width=line_width,
+            )
 
-        # 3. Draw rank & file labels (subtle on borders)
-        font_label = ("Segoe UI", max(7, int(sq_size * 0.16)))
+        # ----- 3. Rank & file labels (subtle, corner of border squares) --
+        font_label = ("Segoe UI", max(6, int(sq_size * 0.13)), "normal")
+        label_on_light = "#4b3421"
+        label_on_dark = "#f3e4cf"
         for i in range(8):
-            # File label (a-h)
-            f_char = chr(ord('a') + (i if not self.flipped else 7 - i))
-            x_f = i * sq_size + 4
-            y_f = 8 * sq_size - 10
-            self.create_text(x_f, y_f, text=f_char, font=font_label, fill="#71717a", anchor="nw")
+            # Bottom-row file labels (a-h left to right, orientation aware)
+            f_char = chr(ord("a") + (i if not self.flipped else 7 - i))
+            label_color = label_on_light if (i % 2 == 1) else label_on_dark
+            self.create_text(
+                i * sq_size + 3,
+                8 * sq_size - 2,
+                text=f_char,
+                font=font_label,
+                fill=label_color,
+                anchor="sw",
+            )
 
-            # Rank label (1-8)
+            # Right-column rank labels
             r_char = str(8 - i if not self.flipped else i + 1)
-            x_r = 8 * sq_size - 10
-            y_r = i * sq_size + 3
-            self.create_text(x_r, y_r, text=r_char, font=font_label, fill="#71717a", anchor="ne")
+            label_color = label_on_light if (i % 2 == 1) else label_on_dark
+            self.create_text(
+                8 * sq_size - 3,
+                i * sq_size + 2,
+                text=r_char,
+                font=font_label,
+                fill=label_color,
+                anchor="ne",
+            )
 
-        # 4. Draw AI recommended move highlight & arrow
+        # ----- 4. AI recommended move highlight & arrow -----------------
         if self.ai_from_sq and self.ai_to_sq:
             self._draw_ai_move(self.ai_from_sq, self.ai_to_sq)
 
-        # 5. Draw Selected square highlight
+        # ----- 5. Selected square highlight -----------------------------
         if self.selected_square and self.selected_square != self.drag_start_sq:
             x1, y1, x2, y2 = self.get_pixel_from_square(*self.selected_square)
-            self.create_rectangle(x1 + 2, y1 + 2, x2 - 2, y2 - 2, outline=config.COLOR_SELECTED, width=3)
+            # Dark outer ring + bright inner ring: visible on both light and
+            # dark squares and distinct from the risk/gain tint colours.
+            self.create_rectangle(
+                x1 + 1, y1 + 1, x2 - 1, y2 - 1,
+                outline="#111827",
+                width=5,
+            )
+            self.create_rectangle(
+                x1 + 2, y1 + 2, x2 - 2, y2 - 2,
+                outline=config.COLOR_SELECTED,
+                width=3,
+            )
 
-        # 6. Draw Pieces
-        # Piece size: ~48% of cell size for optimal neat look and clean padding
-        piece_font_size = max(12, int(sq_size * 0.48))
-        font_piece = ("Segoe UI Symbol", piece_font_size, "normal")
+        # ----- 6. Pieces -------------------------------------------------
+        piece_font_size = max(10, int(sq_size * 0.54))
+        outline_px = max(1, int(round(sq_size * 0.03)))
 
         for (f, r), piece_sym in self.board_state.grid.items():
             if not piece_sym:
@@ -176,54 +475,49 @@ class BoardCanvas(tk.Canvas):
             x1, y1, x2, y2 = self.get_pixel_from_square(f, r)
             cx = (x1 + x2) / 2.0
             cy = (y1 + y2) / 2.0
+            self._draw_piece(cx, cy, piece_sym, piece_font_size, outline_px)
 
-            unicode_char = config.UNICODE_PIECES.get(piece_sym, piece_sym)
-            is_white = piece_sym.isupper()
-            piece_color = config.COLOR_WHITE_PIECE if is_white else config.COLOR_BLACK_PIECE
-
-            # Draw subtle outline shadow for maximum contrast over any web board background
-            shadow_color = "#000000" if is_white else "#ffffff"
-            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-                self.create_text(
-                    cx + dx, cy + dy,
-                    text=unicode_char,
-                    font=font_piece,
-                    fill=shadow_color,
-                    anchor="center"
-                )
-
-            # Draw piece character
-            self.create_text(
-                cx, cy,
-                text=unicode_char,
-                font=font_piece,
-                fill=piece_color,
-                anchor="center"
-            )
-
-        # 7. Draw dragged piece following cursor
+        # ----- 7. Dragged piece following cursor ------------------------
         if self.dragged_piece and self.drag_current_pos:
             cx, cy = self.drag_current_pos
-            unicode_char = config.UNICODE_PIECES.get(self.dragged_piece, self.dragged_piece)
-            is_white = self.dragged_piece.isupper()
-            piece_color = config.COLOR_WHITE_PIECE if is_white else config.COLOR_BLACK_PIECE
-            shadow_color = "#000000" if is_white else "#ffffff"
+            self._draw_piece(cx, cy, self.dragged_piece, piece_font_size, outline_px)
 
-            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-                self.create_text(
-                    cx + dx, cy + dy,
-                    text=unicode_char,
-                    font=font_piece,
-                    fill=shadow_color,
-                    anchor="center"
+        # ----- 8. Overlay labels (always on top of pieces) --------------
+        overlay_font_size = max(7, int(sq_size * 0.13))
+        font_overlay = ("Segoe UI", overlay_font_size, "bold")
+        if show_attack:
+            for square, info in risk_map.items():
+                file_idx = chess.square_file(square)
+                rank_idx = chess.square_rank(square)
+                x1, y1, x2, y2 = self.get_pixel_from_square(file_idx, rank_idx)
+                self._draw_outlined_text(
+                    x2 - 3,
+                    y2 - 2,
+                    str(info.attacker_count),
+                    font_overlay,
+                    config.COLOR_OVERLAY_TEXT,
                 )
-            self.create_text(
-                cx, cy,
-                text=unicode_char,
-                font=font_piece,
-                fill=piece_color,
-                anchor="center"
-            )
+        elif show_gains:
+            decimals = 2 if sq_size >= 60 else 1
+            for square in sorted(target_squares):
+                file_idx = chess.square_file(square)
+                rank_idx = chess.square_rank(square)
+                x1, y1, x2, y2 = self.get_pixel_from_square(file_idx, rank_idx)
+                if scores_ready:
+                    candidate = score_map.get(square)
+                    if candidate is not None:
+                        label = analysis.format_score(candidate.cp, candidate.mate, decimals)
+                    else:
+                        label = "?"
+                else:
+                    label = "…"
+                self._draw_outlined_text(
+                    x2 - 3,
+                    y2 - 2,
+                    label,
+                    font_overlay,
+                    config.COLOR_OVERLAY_TEXT,
+                )
 
     def _draw_ai_move(self, from_sq_str: str, to_sq_str: str) -> None:
         """Draw highlight squares and a stylish arrow for AI recommendation."""
@@ -234,11 +528,19 @@ class BoardCanvas(tk.Canvas):
 
         # Highlight source square
         x1, y1, x2, y2 = self.get_pixel_from_square(*from_coords)
-        self.create_rectangle(x1 + 3, y1 + 3, x2 - 3, y2 - 3, outline=config.COLOR_HIGHLIGHT_FROM, width=3)
+        self.create_rectangle(
+            x1 + 3, y1 + 3, x2 - 3, y2 - 3,
+            outline=config.COLOR_HIGHLIGHT_FROM,
+            width=3,
+        )
 
         # Highlight target square
         tx1, ty1, tx2, ty2 = self.get_pixel_from_square(*to_coords)
-        self.create_rectangle(tx1 + 3, ty1 + 3, tx2 - 3, ty2 - 3, outline=config.COLOR_HIGHLIGHT_TO, width=3)
+        self.create_rectangle(
+            tx1 + 3, ty1 + 3, tx2 - 3, ty2 - 3,
+            outline=config.COLOR_HIGHLIGHT_TO,
+            width=3,
+        )
 
         # Directional Arrow from center to center
         cx1 = (x1 + x2) / 2.0
@@ -261,18 +563,23 @@ class BoardCanvas(tk.Canvas):
                 fill=config.COLOR_ARROW,
                 width=4,
                 capstyle=tk.ROUND,
-                joinstyle=tk.ROUND
+                joinstyle=tk.ROUND,
             )
 
-    # --- Mouse Event Handlers for Drag & Drop and Click-to-Move ---
+    # ------------------------------------------------------------------
+    # Mouse event handlers: drag & drop and click-to-move
+    # ------------------------------------------------------------------
 
     def _on_mouse_down(self, event) -> None:
         sq = self.get_square_from_pixel(event.x, event.y)
         if not sq:
+            had_selection = self.selected_square is not None or self.dragged_piece is not None
+            self._reset_drag_state()
             self.selected_square = None
-            self.dragged_piece = None
-            self.drag_start_sq = None
+            self.clear_move_scores(redraw=False)
             self.redraw()
+            if had_selection:
+                self._notify_selection()
             return
 
         target_piece = self.board_state.get_piece(*sq)
@@ -285,49 +592,52 @@ class BoardCanvas(tk.Canvas):
             # If user clicked the exact same square -> deselect
             if sq == from_sq:
                 self.selected_square = None
-                self.dragged_piece = None
-                self.drag_start_sq = None
+                self._reset_drag_state()
+                self.clear_move_scores(redraw=False)
                 self.redraw()
+                self._notify_selection()
                 return
 
             # Check piece colors
             is_same_color = False
             if from_piece and target_piece:
-                is_same_color = (from_piece.isupper() == target_piece.isupper())
+                is_same_color = from_piece.isupper() == target_piece.isupper()
 
             if is_same_color and not self.board_state.sandbox_mode:
                 # In normal mode, clicking another friendly piece switches selection to it
                 self.selected_square = sq
-                self.drag_start_sq = sq
-                self.dragged_piece = target_piece
-                self.drag_start_pos = (event.x, event.y)
-                self.drag_current_pos = (event.x, event.y)
-                self.drag_moved = False
+                self._start_drag(sq, target_piece, event)
+                self.clear_move_scores(redraw=False)
                 self.redraw()
+                self._notify_selection()
                 return
             else:
                 # CAPTURE target piece (enemy piece, or any piece in sandbox, or empty square)
                 self.selected_square = None
-                self.dragged_piece = None
-                self.drag_start_sq = None
+                self._reset_drag_state()
+                self.clear_move_scores(redraw=False)
+                self._notify_selection()
                 self.on_move_callback(from_sq, sq)
                 return
 
         # Case 2: No square was previously selected -> Start selecting / dragging
         if target_piece:
             self.selected_square = sq
-            self.drag_start_sq = sq
-            self.dragged_piece = target_piece
-            self.drag_start_pos = (event.x, event.y)
-            self.drag_current_pos = (event.x, event.y)
-            self.drag_moved = False
+            self._start_drag(sq, target_piece, event)
+            self.clear_move_scores(redraw=False)
             self.redraw()
+            self._notify_selection()
         else:
+            had_state = self.selected_square is not None or self.dragged_piece is not None
             self.selected_square = None
+            self._reset_drag_state()
+            self.clear_move_scores(redraw=False)
             self.redraw()
+            if had_state:
+                self._notify_selection()
 
     def _on_mouse_drag(self, event) -> None:
-        if self.dragged_piece and hasattr(self, 'drag_start_pos') and self.drag_start_pos:
+        if self.dragged_piece and self.drag_start_pos:
             dx = event.x - self.drag_start_pos[0]
             dy = event.y - self.drag_start_pos[1]
             if dx * dx + dy * dy > 16:  # Moved more than 4 pixels
@@ -341,21 +651,17 @@ class BoardCanvas(tk.Canvas):
             from_sq = self.drag_start_sq
 
             # If user actually dragged across the board to a different square
-            if hasattr(self, 'drag_moved') and self.drag_moved and dest_sq and dest_sq != from_sq:
-                self.dragged_piece = None
-                self.drag_start_sq = None
-                self.drag_current_pos = None
-                self.drag_moved = False
+            if self.drag_moved and dest_sq and dest_sq != from_sq:
+                self._reset_drag_state()
                 self.selected_square = None
+                self.clear_move_scores(redraw=False)
+                self._notify_selection()
                 # Unconditional capture / move to destination
                 self.on_move_callback(from_sq, dest_sq)
                 return
 
             # If it was just a click in-place (not a drag):
-            self.dragged_piece = None
-            self.drag_start_sq = None
-            self.drag_current_pos = None
-            self.drag_moved = False
+            self._reset_drag_state()
             self.redraw()
 
     def _on_right_click(self, event) -> None:
@@ -365,5 +671,11 @@ class BoardCanvas(tk.Canvas):
         sq = self.get_square_from_pixel(event.x, event.y)
         if sq:
             self.board_state.set_piece(sq[0], sq[1], None)
-            self.selected_square = None
+            selection_changed = self.selected_square == sq
+            if selection_changed:
+                self.selected_square = None
+                self._reset_drag_state()
+                self.clear_move_scores(redraw=False)
             self.redraw()
+            if selection_changed:
+                self._notify_selection()

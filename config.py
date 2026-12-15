@@ -33,12 +33,14 @@ LOGO_ICO_PATH = get_resource_path("logo.ico")
 
 # Window Dimensions & Positions
 DEFAULT_WINDOW_WIDTH = 560
-STATUS_BAR_HEIGHT = 60
+STATUS_BAR_HEIGHT = 88
 DEFAULT_BOARD_HEIGHT = 560
 DEFAULT_WINDOW_HEIGHT = STATUS_BAR_HEIGHT + DEFAULT_BOARD_HEIGHT
 
 # Alpha transparency (0.0 fully transparent -> 1.0 fully opaque)
 DEFAULT_WINDOW_ALPHA = 0.88
+MIN_WINDOW_ALPHA = 0.25
+MAX_WINDOW_ALPHA = 1.0
 MIN_BOARD_SIZE = 240
 MAX_BOARD_SIZE = 1200
 
@@ -50,13 +52,13 @@ COLOR_STATUS_MUTED = "#94a3b8"       # Subtle gray text
 COLOR_STATUS_SUCCESS = "#4ade80"     # Green for AI ready/best move
 COLOR_STATUS_WARNING = "#facc15"     # Yellow for warnings/sandbox
 
-COLOR_BOARD_BG = "#000000"           # Canvas background
-COLOR_BOARD_LINE = "#000000"         # Board grid lines (pure solid black)
-COLOR_SQUARE_LIGHT = "#ffffff"       # Light square tint
-COLOR_SQUARE_DARK = "#d1d5db"        # Dark square tint
-COLOR_HIGHLIGHT_FROM = "#22c55e"     # AI move source highlight
-COLOR_HIGHLIGHT_TO = "#3b82f6"       # AI move target highlight
-COLOR_ARROW = "#ef4444"              # Best move arrow color
+COLOR_BOARD_BG = "#3b2a1c"           # Canvas background (matches grid line color)
+COLOR_BOARD_LINE = "#3b2a1c"         # Board grid lines (dark walnut)
+COLOR_SQUARE_LIGHT = "#ead7b4"       # Light square (warm cream)
+COLOR_SQUARE_DARK = "#a97a56"        # Dark square (walnut)
+COLOR_HIGHLIGHT_FROM = "#15803d"     # AI move source highlight
+COLOR_HIGHLIGHT_TO = "#1d4ed8"       # AI move target highlight
+COLOR_ARROW = "#dc2626"              # Best move arrow color
 COLOR_SELECTED = "#f59e0b"           # Selected piece highlight
 
 # Piece Unicode Characters
@@ -77,12 +79,40 @@ UNICODE_PIECES = {
     'k': '♚',
 }
 
+# Solid Unicode glyphs used for BOTH colors so the fill color alone decides the
+# side.  A solid white silhouette with a thick dark outline and a solid black
+# silhouette with a thick light outline are much easier to tell apart on a busy
+# web board than the original hollow white glyphs + near-black black glyphs.
+UNICODE_SOLID_PIECES = {
+    'P': '♟', 'N': '♞', 'B': '♝', 'R': '♜', 'Q': '♛', 'K': '♚',
+    'p': '♟', 'n': '♞', 'b': '♝', 'r': '♜', 'q': '♛', 'k': '♚',
+}
+
 # Piece Colors
 COLOR_WHITE_PIECE = "#ffffff"
-COLOR_BLACK_PIECE = "#0f172a"
-COLOR_PIECE_OUTLINE = "#000000"
+COLOR_BLACK_PIECE = "#101010"
+COLOR_WHITE_PIECE_OUTLINE = "#111827"
+COLOR_BLACK_PIECE_OUTLINE = "#f8fafc"
+COLOR_PIECE_OUTLINE = "#000000"      # Kept for backwards compatibility
+
+# Overlay colors (attack-risk layer / move-gain layer)
+COLOR_RISK_LOW = "#facc15"           # Low risk (yellow)
+COLOR_RISK_HIGH = "#ef4444"          # High risk (red)
+COLOR_GAIN_TIERS = (
+    "#22c55e",                        # Best / near-best (green)
+    "#84cc16",                        # Slight loss (lime)
+    "#eab308",                        # Moderate loss (yellow)
+    "#f97316",                        # Bad (orange)
+    "#ef4444",                        # Blunder (red)
+)
+COLOR_GAIN_PENDING = "#0ea5e9"       # Candidate squares while engine is thinking
+COLOR_OVERLAY_TEXT = "#ffffff"
+COLOR_OVERLAY_TEXT_OUTLINE = "#111827"
 
 # Engine Analysis Settings
 ENGINE_DEFAULT_DEPTH = 15
 ENGINE_TIME_LIMIT_MS = 500
 ENGINE_THREADS = 2
+# Per-candidate depth while scoring the legal destinations of the selected piece.
+# Twelve plies is plenty to rank the moves of one piece while staying responsive.
+ENGINE_MOVE_EVAL_DEPTH = 12
