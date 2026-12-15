@@ -144,6 +144,21 @@
 
 ---
 
+## 📦 下载现成 Release（免安装 Python）
+
+前往 **[GitHub Releases](https://github.com/NaughtDZ/chess_H4ck_Windows/releases)** 下载最新版本，发布包已经带好运行库和 Stockfish 引擎，普通用户不需要安装 Python：
+
+| 发布资产 | 说明 |
+| :--- | :--- |
+| **`ChessAssistant.zip`**（推荐） | 解压即用的完整文件夹版：`ChessAssistant.exe`、Python/Tk 运行库、Stockfish 引擎和说明文档。解压后运行 `ChessAssistant.exe`。 |
+| **`ChessAssistant_Single.zip`** | 单文件版：只有一个 `ChessAssistant_Single.exe`（运行库与引擎都内嵌）。首次启动需要解压运行库，速度会慢几秒，体积也更大。 |
+| **`SHA256SUMS.txt`** | 两个压缩包的 SHA-256 校验值。 |
+
+> 解压后的完整文件夹版请保留 `_internal` 目录和 `ChessAssistant.exe` 在一起，不要只把单个 exe 复制到别处。
+> 如果 Windows 提示 SmartScreen 警告，请先核对文件来源和 SHA-256，再选择是否运行。
+
+---
+
 ## 🚀 安装与启动教程
 
 ### 方法一：从源码直接运行（推荐开发者）
@@ -188,13 +203,28 @@
 
 ### 方法二：运行打包后的可执行程序 (.exe)
 
-如果你已经使用 PyInstaller 打包生成了二进制文件，可直接运行：
-- 双击运行 `dist/ChessAssistant/ChessAssistant.exe` 即可启动。
+推荐直接下载上面的 Release 包（已经带好运行库和引擎），无需自己打包：
 
-> **自行打包提示**：仓库未内置 PyInstaller 的 `.spec` 文件，可使用
-> `pyinstaller --noconsole --name ChessAssistant main.py` 生成程序，并把
-> `stockfish-windows-x86-64-avx2.exe`、`logo.png`、`logo.ico` 放到生成的 exe 同级目录
-> （`config.get_resource_path` 会在 exe 同级目录查找这些资源）。
+- `ChessAssistant.zip` 解压后双击 `ChessAssistant\ChessAssistant.exe`；
+- `ChessAssistant_Single.zip` 解压后双击 `ChessAssistant_Single.exe`。
+
+**自行构建发布包**（开发者）：
+
+```powershell
+# 在项目根目录执行
+python -m pip install -r requirements-build.txt
+.\build_release.ps1 -Version 2.0.0
+```
+
+脚本会生成：
+- `dist\ChessAssistant\ChessAssistant.exe`（文件夹版，可单独运行）
+- `dist\ChessAssistant_Single.exe`（单文件版）
+- `release\<版本>\ChessAssistant.zip`、`ChessAssistant_Single.zip` 和 `SHA256SUMS.txt`
+
+如果根目录缺少 `stockfish-windows-x86-64-avx2.exe`，脚本会自动从仓库内的
+`stockfish-windows-x86-64-avx2.zip` 解压。资源（`logo.png`、`logo.ico`、Stockfish exe）
+会通过 PyInstaller 的 `--add-data` 一起打进发布包，`config.get_resource_path` 在
+PyInstaller 冻结环境中会自动从 `sys._MEIPASS` 找到它们。
 
 ---
 
@@ -310,6 +340,8 @@ chess_H4ck/
 ├── main.pyw                          # 静默/无黑框启动主入口
 ├── config.py                         # 全局配置、主题色彩、尺寸常量与路径解析
 ├── requirements.txt                  # Python 依赖清单
+├── requirements-build.txt            # 发布包构建依赖（PyInstaller）
+├── build_release.ps1                 # 一键构建 onedir / onefile 发布包并计算 SHA-256
 ├── 启动辅助(无黑框).bat               # 便捷双击启动脚本 (Windows)
 ├── test_chess_assistant.py           # 棋盘/引擎/鼠标单元与集成测试
 ├── test_analysis.py                  # 攻击风险层与落点收益层纯逻辑测试
