@@ -98,6 +98,7 @@ class ChessOverlayApp(tk.Tk):
             on_alpha_change=self._set_window_alpha,
             initial_alpha=self.window_alpha,
             on_sandbox_change=self._on_sandbox_switch_change,
+            on_sandbox_turn_change=self._on_sandbox_turn_change,
         )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -356,6 +357,9 @@ class ChessOverlayApp(tk.Tk):
 
     def _trigger_analysis(self) -> None:
         """Send current FEN to Stockfish background worker."""
+        # Keep the sandbox White/Black-to-move radio in sync with the actual
+        # turn after T, R, undo, sandbox moves, etc.
+        self.status_bar.set_sandbox_turn(self.board_state.turn == chess.WHITE)
         fen = self.board_state.get_fen()
         is_bottom = self.board_state.is_bottom_turn()
         self.engine_worker.request_analysis(fen, is_bottom)
@@ -430,6 +434,25 @@ class ChessOverlayApp(tk.Tk):
         self._render_analysis_ui()
         # Refresh the selected piece's gain request (or the off-layer hint).
         self._on_selection_change(self.canvas.selected_square)
+
+    def _on_sandbox_turn_change(self, is_white: bool) -> None:
+        """Sandbox radio: explicitly choose which side is to move."""
+        if not self.board_state.sandbox_mode:
+            return
+        desired = chess.WHITE if is_white else chess.BLACK
+        if self.board_state.turn == desired:
+            return
+
+        self.board_state.set_turn(desired)
+        self.canvas.clear_selection()
+        self.canvas.clear_ai_recommendation()
+        self.canvas.redraw()
+        self.status_bar.update_turn(
+            self.board_state.get_turn_name(), self.board_state.is_bottom_turn()
+        )
+        # Re-run analysis so the recommendation arrow and the risk/gain layers
+        # are recalculated for the newly selected side to move.
+        self._trigger_analysis()
 
     def _on_selection_change(self, square: Optional[Tuple[int, int]]) -> None:
         """React to a piece being selected/deselected on the board."""

@@ -65,6 +65,18 @@ class TestBoardState(unittest.TestCase):
         self.bs.toggle_turn()
         self.assertEqual(self.bs.turn, chess.WHITE)
 
+    def test_set_turn_for_sandbox_switch(self):
+        start_fen = self.bs.get_fen()
+        self.bs.set_turn(chess.BLACK)
+        self.assertEqual(self.bs.turn, chess.BLACK)
+        self.assertIn(" b ", self.bs.get_fen())
+        # Selecting the current side again must be a no-op.
+        self.bs.set_turn(chess.BLACK)
+        self.assertEqual(self.bs.turn, chess.BLACK)
+        self.bs.set_turn(chess.WHITE)
+        self.assertEqual(self.bs.turn, chess.WHITE)
+        self.assertEqual(self.bs.get_fen(), start_fen)
+
     def test_sandbox_free_placement(self):
         # Move queen illegally to any random square in sandbox
         self.bs.toggle_sandbox()

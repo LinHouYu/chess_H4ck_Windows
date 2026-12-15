@@ -20,6 +20,7 @@ class StatusBar(tk.Frame):
         on_alpha_change: Optional[Callable[[float], None]] = None,
         initial_alpha: float = config.DEFAULT_WINDOW_ALPHA,
         on_sandbox_change: Optional[Callable[[], None]] = None,
+        on_sandbox_turn_change: Optional[Callable[[bool], None]] = None,
     ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
@@ -28,6 +29,7 @@ class StatusBar(tk.Frame):
         self.on_drag_motion = on_drag_motion
         self.on_alpha_change = on_alpha_change
         self.on_sandbox_change = on_sandbox_change
+        self.on_sandbox_turn_change = on_sandbox_turn_change
         self._initial_alpha = initial_alpha
         self.logo_img = None
 
@@ -45,6 +47,8 @@ class StatusBar(tk.Frame):
         self.var_sandbox_white_layers = tk.BooleanVar(value=True)
         self.var_sandbox_black_hint = tk.BooleanVar(value=True)
         self.var_sandbox_black_layers = tk.BooleanVar(value=True)
+        # 1 = White to move, 0 = Black to move.
+        self.var_sandbox_turn = tk.IntVar(value=1)
 
         self._build_ui()
         self._bind_drag_events()
@@ -122,13 +126,6 @@ class StatusBar(tk.Frame):
         # The key-hint row is swapped for the four sandbox switches only while
         # sandbox mode is active.  Normal play mode never shows them.
         self.sandbox_frame = tk.Frame(bottom_row, bg=config.COLOR_STATUS_BG)
-        tk.Label(
-            self.sandbox_frame,
-            text="沙盒:",
-            font=("Segoe UI", 8),
-            fg=config.COLOR_STATUS_MUTED,
-            bg=config.COLOR_STATUS_BG,
-        ).pack(side=tk.LEFT, padx=(0, 4))
         self._create_sandbox_check(
             "白·提示", self.var_sandbox_white_hint
         )
@@ -141,6 +138,8 @@ class StatusBar(tk.Frame):
         self._create_sandbox_check(
             "黑·风险/收益", self.var_sandbox_black_layers
         )
+        self._create_sandbox_radio("白走", 1)
+        self._create_sandbox_radio("黑走", 0)
 
         # Third row: transparency slider + active overlay layer hint
         alpha_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
@@ -220,6 +219,37 @@ class StatusBar(tk.Frame):
         )
         cb.pack(side=tk.LEFT, padx=(0, 4))
         return cb
+
+    def _create_sandbox_radio(self, text: str, value: int) -> tk.Radiobutton:
+        rb = tk.Radiobutton(
+            self.sandbox_frame,
+            text=text,
+            variable=self.var_sandbox_turn,
+            value=value,
+            command=self._on_sandbox_turn_radio,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        rb.pack(side=tk.LEFT, padx=(0, 2))
+        return rb
+
+    def _on_sandbox_turn_radio(self) -> None:
+        if self.on_sandbox_turn_change:
+            self.on_sandbox_turn_change(bool(self.var_sandbox_turn.get()))
+
+    def set_sandbox_turn(self, is_white: bool) -> None:
+        """Sync the sandbox White/Black-to-move radio without firing callbacks."""
+        self.var_sandbox_turn.set(1 if is_white else 0)
 
     def _on_sandbox_toggle(self) -> None:
         if self.on_sandbox_change:

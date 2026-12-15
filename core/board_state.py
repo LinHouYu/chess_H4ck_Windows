@@ -169,9 +169,15 @@ class BoardState:
 
     def toggle_turn(self) -> chess.Color:
         """Force switch current turn (e.g. White -> Black, Black -> White)."""
+        return self.set_turn(not self.turn)
+
+    def set_turn(self, color: chess.Color) -> chess.Color:
+        """Force the side to move to a specific color (sandbox turn switch)."""
+        if self.turn == color:
+            return self.turn
         self.save_state()
-        self.turn = not self.turn
-        self._board.turn = self.turn
+        self.turn = color
+        self._board.turn = color
         return self.turn
 
     def toggle_sandbox(self) -> bool:
