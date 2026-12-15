@@ -8,7 +8,12 @@ import chess
 
 from config import STOCKFISH_PATH
 from core.board_state import BoardState
-from core.engine import EngineWorker, strength_options
+from core.engine import (
+    EngineWorker,
+    analysis_limit,
+    move_eval_limit,
+    strength_options,
+)
 from core.mouse_controller import MouseController
 
 
@@ -313,6 +318,18 @@ class TestAIStrength(unittest.TestCase):
 
         self.assertEqual(DEFAULT_AI_ELO, 3500)
         self.assertFalse(DEFAULT_AI_UNLIMITED)
+
+    def test_analysis_search_profiles_are_fixed(self):
+        limited = analysis_limit(False)
+        self.assertEqual((limited.depth, limited.time), (15, 0.5))
+        unlimited = analysis_limit(True)
+        self.assertEqual((unlimited.depth, unlimited.time), (30, 1.0))
+
+    def test_move_score_search_profiles_have_time_cap(self):
+        limited = move_eval_limit(False)
+        self.assertEqual((limited.depth, limited.time), (12, 1.0))
+        unlimited = move_eval_limit(True)
+        self.assertEqual((unlimited.depth, unlimited.time), (16, 1.0))
 
 
 if __name__ == "__main__":

@@ -44,6 +44,32 @@ def strength_options(
     return {"UCI_LimitStrength": True, "UCI_Elo": value}
 
 
+def analysis_limit(unlimited: bool) -> chess.engine.Limit:
+    """Fixed main-analysis budget for the selected strength mode."""
+    if unlimited:
+        return chess.engine.Limit(
+            depth=config.ENGINE_UNLIMITED_DEPTH,
+            time=config.ENGINE_UNLIMITED_TIME_LIMIT_MS / 1000.0,
+        )
+    return chess.engine.Limit(
+        depth=config.ENGINE_DEFAULT_DEPTH,
+        time=config.ENGINE_TIME_LIMIT_MS / 1000.0,
+    )
+
+
+def move_eval_limit(unlimited: bool) -> chess.engine.Limit:
+    """Fixed per-destination MultiPV budget, with a hard time cap."""
+    if unlimited:
+        return chess.engine.Limit(
+            depth=config.ENGINE_UNLIMITED_MOVE_EVAL_DEPTH,
+            time=config.ENGINE_UNLIMITED_MOVE_EVAL_TIME_LIMIT_MS / 1000.0,
+        )
+    return chess.engine.Limit(
+        depth=config.ENGINE_MOVE_EVAL_DEPTH,
+        time=config.ENGINE_MOVE_EVAL_TIME_LIMIT_MS / 1000.0,
+    )
+
+
 # Prevent any background child processes (Stockfish) from opening CMD/console windows
 if sys.platform == "win32":
     _orig_popen = subprocess.Popen
@@ -339,10 +365,7 @@ class EngineWorker:
             with self._lock:
                 info = self._engine.analyse(
                     board,
-                    chess.engine.Limit(
-                        depth=config.ENGINE_DEFAULT_DEPTH,
-                        time=config.ENGINE_TIME_LIMIT_MS / 1000.0,
-                    ),
+                    analysis_limit(self.ai_unlimited),
                 )
 
             pov_score = info.get("score")
@@ -430,7 +453,7 @@ class EngineWorker:
                 with self._lock:
                     infos = self._engine.analyse(
                         board,
-                        chess.engine.Limit(depth=config.ENGINE_MOVE_EVAL_DEPTH),
+                        move_eval_limit(self.ai_unlimited),
                         multipv=max(1, len(root_moves)),
                         root_moves=root_moves,
                     )

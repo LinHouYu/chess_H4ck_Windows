@@ -307,6 +307,13 @@ class ChessOverlayApp(tk.Tk):
         if not from_sq or not to_sq:
             self.status_bar.show_key_action("→", "AI 仍在分析中，请稍候...")
             return
+        # With the longer unlimited-strength budget an analysis can take up to
+        # one second; never replay a move that belongs to an older position.
+        if self.engine_worker.latest_analysis_fen != self.board_state.get_fen():
+            self.status_bar.show_key_action(
+                "→", "AI 仍在分析当前局面，请稍候..."
+            )
+            return
 
         self.status_bar.show_key_action("→", f"AI 正在执行底层走子: {from_sq} -> {to_sq}")
 

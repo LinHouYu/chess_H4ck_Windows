@@ -110,6 +110,14 @@ ENGINE_THREADS = 2
 # Per-candidate depth while scoring the legal destinations of the selected piece.
 # Twelve plies is plenty to rank the moves of one piece while staying responsive.
 ENGINE_MOVE_EVAL_DEPTH = 12
+# Hard safety cap for the per-destination MultiPV search.
+ENGINE_MOVE_EVAL_TIME_LIMIT_MS = 1000
+# Fixed "unlimited" search profile.  These are intentionally not user-editable:
+# deeper/time-unbounded searches can make the overlay unresponsive.
+ENGINE_UNLIMITED_DEPTH = 30
+ENGINE_UNLIMITED_TIME_LIMIT_MS = 1000
+ENGINE_UNLIMITED_MOVE_EVAL_DEPTH = 16
+ENGINE_UNLIMITED_MOVE_EVAL_TIME_LIMIT_MS = 1000
 
 # AI playing strength
 DEFAULT_AI_ELO = 3500
