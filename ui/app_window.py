@@ -1,21 +1,29 @@
 """
 Main Application Window for Chess Assistant.
 Manages window lifecycle, frameless top-level overlay, dragging, resizing,
-keyboard shortcut dispatch, and links UI with the core engine and mouse controller.
+keyboard shortcut dispatch, transparency control, and links UI with the core
+engine analysis workers and mouse controller.
 """
 import ctypes
 import os
+import queue
 import sys
 import tkinter as tk
 from typing import Optional, Tuple
+
 import chess
 
 import config
+from core import analysis
 from core.board_state import BoardState
 from core.engine import EngineWorker
 from core.mouse_controller import MouseController
 from ui.status_bar import StatusBar
 from ui.board_canvas import BoardCanvas
+
+
+DEFAULT_RISK_HINT = "风险: 数字=敌方攻击子数 · 越红越危险"
+DEFAULT_GAIN_HINT = "收益: 走后评分(走棋方视角) · 绿优红劣"
 
 
 class ChessOverlayApp(tk.Tk):
@@ -31,9 +39,10 @@ class ChessOverlayApp(tk.Tk):
         self.win_height = self.status_height + self.board_size
 
         # Frameless, top-most, translucent window
+        self.window_alpha = config.DEFAULT_WINDOW_ALPHA
         self.overrideredirect(True)
         self.attributes('-topmost', True)
-        self.attributes('-alpha', config.DEFAULT_WINDOW_ALPHA)
+        self.attributes('-alpha', self.window_alpha)
         self.geometry(f"{self.win_width}x{self.win_height}+{self.win_x}+{self.win_y}")
         self.configure(bg=config.COLOR_BOARD_BG)
 
@@ -63,14 +72,45 @@ class ChessOverlayApp(tk.Tk):
         # Core logic instances
         self.board_state = BoardState(bottom_color=chess.WHITE)
         self.mouse_controller = MouseController(self._get_geometry_info)
-        self.engine_worker = EngineWorker(callback=self._on_engine_result)
+
+        # Thread-safe bridge: the engine worker only pushes events here, the
+        # Tk main thread drains them in _poll_engine_events().
+        self._engine_events: "queue.Queue[tuple]" = queue.Queue()
+        self.engine_worker = EngineWorker(
+            callback=self._on_engine_result,
+            move_score_callback=self._on_move_score_result,
+        )
+
+        # Analysis-layer request bookkeeping
+        self._score_request_id = 0
+        self._active_score_request_id: Optional[int] = None
+        self._active_score_key: Optional[Tuple[str, str]] = None
+        # Latest main analysis for the current position.  Storing it lets the
+        # sandbox-hint switches and F flip show/hide the hint instantly without
+        # another engine search.
+        self._analysis_cache: Optional[tuple] = None
 
         # Build UI Components
-        self.status_bar = StatusBar(self, on_drag_start=self._on_drag_start, on_drag_motion=self._on_drag_motion)
+        self.status_bar = StatusBar(
+            self,
+            on_drag_start=self._on_drag_start,
+            on_drag_motion=self._on_drag_motion,
+            on_alpha_change=self._set_window_alpha,
+            initial_alpha=self.window_alpha,
+            on_sandbox_change=self._on_sandbox_switch_change,
+            on_sandbox_turn_change=self._on_sandbox_turn_change,
+            on_ai_strength_change=self._on_ai_strength_change,
+        )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
-        self.canvas = BoardCanvas(self, self.board_state, on_move_callback=self._on_user_move)
+        self.canvas = BoardCanvas(
+            self,
+            self.board_state,
+            on_move_callback=self._on_user_move,
+            on_selection_change=self._on_selection_change,
+        )
         self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self._sync_sandbox_switches_to_canvas(redraw=False)
 
         # Bottom Resize Grip Handle
         self._create_resize_grip()
@@ -79,8 +119,35 @@ class ChessOverlayApp(tk.Tk):
         self._bind_shortcuts()
 
         # Start Stockfish Engine
-        self.engine_worker.start()
+        engine_ok = self.engine_worker.start()
+        self.canvas.gain_layer_enabled = engine_ok
+        if engine_ok:
+            self.status_bar.set_ai_engine_bounds(*self.engine_worker.get_elo_bounds())
+            self._set_overlay_hint(DEFAULT_RISK_HINT)
+        else:
+            self._set_overlay_hint(
+                "引擎未就绪 · 仅显示风险层", config.COLOR_STATUS_WARNING
+            )
+
+        self._poll_engine_events()
         self._trigger_analysis()
+
+    # ------------------------------------------------------------------
+    # Transparency slider
+    # ------------------------------------------------------------------
+
+    def _set_window_alpha(self, alpha: float) -> None:
+        """Apply a new whole-window transparency value (clamped for safety)."""
+        try:
+            value = float(alpha)
+        except (TypeError, ValueError):
+            return
+        value = max(config.MIN_WINDOW_ALPHA, min(config.MAX_WINDOW_ALPHA, value))
+        self.window_alpha = value
+        try:
+            self.attributes('-alpha', value)
+        except Exception:
+            pass
 
     def _create_resize_grip(self) -> None:
         """Create a draggable resize grip at the bottom-right corner."""
@@ -108,7 +175,9 @@ class ChessOverlayApp(tk.Tk):
             self.canvas.flipped
         )
 
-    # --- Window Dragging ---
+    # ------------------------------------------------------------------
+    # Window Dragging
+    # ------------------------------------------------------------------
 
     def _on_drag_start(self, event) -> None:
         self._drag_start_x = event.x_root - self.win_x
@@ -119,7 +188,9 @@ class ChessOverlayApp(tk.Tk):
         self.win_y = event.y_root - self._drag_start_y
         self.geometry(f"{self.win_width}x{self.win_height}+{self.win_x}+{self.win_y}")
 
-    # --- Window Resizing ---
+    # ------------------------------------------------------------------
+    # Window Resizing
+    # ------------------------------------------------------------------
 
     def _on_resize_start(self, event) -> None:
         self._resize_start_x = event.x_root
@@ -138,9 +209,10 @@ class ChessOverlayApp(tk.Tk):
         self.win_width = new_size
         self.win_height = self.status_height + new_size
         self.geometry(f"{self.win_width}x{self.win_height}+{self.win_x}+{self.win_y}")
-        self.canvas.redraw()
 
-    # --- Keyboard Shortcuts ---
+    # ------------------------------------------------------------------
+    # Keyboard Shortcuts
+    # ------------------------------------------------------------------
 
     def _bind_shortcuts(self) -> None:
         """Bind global keyboard shortcuts."""
@@ -166,6 +238,7 @@ class ChessOverlayApp(tk.Tk):
     def _on_key_reset(self, event=None) -> None:
         """Reset board to start position."""
         self.board_state.reset()
+        self.canvas.clear_selection()
         self.canvas.clear_ai_recommendation()
         self.canvas.redraw()
         self.status_bar.update_turn(self.board_state.get_turn_name(), self.board_state.is_bottom_turn())
@@ -175,18 +248,26 @@ class ChessOverlayApp(tk.Tk):
     def _on_key_sandbox(self, event=None) -> None:
         """Toggle sandbox edit mode."""
         is_sandbox = self.board_state.toggle_sandbox()
+        # The four per-color switches are only shown in sandbox mode.
+        self.status_bar.set_sandbox_controls_visible(is_sandbox)
+        self._sync_sandbox_switches_to_canvas(redraw=False)
+        self.canvas.clear_selection()
+        self.canvas.redraw()
         self.status_bar.update_mode(is_sandbox)
         mode_text = "开启自由沙盒编辑 (右键可删子)" if is_sandbox else "关闭沙盒，进入对局模式"
         self.status_bar.show_key_action("M", mode_text)
         self._trigger_analysis()
+        self._render_analysis_ui()
 
     def _on_key_toggle_turn(self, event=None) -> None:
         """Force toggle active turn (White <-> Black)."""
         self.board_state.toggle_turn()
+        self.canvas.clear_selection()
         self.canvas.redraw()
         turn_name = self.board_state.get_turn_name()
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
         self.status_bar.show_key_action("T", f"强制切换回合为: {turn_name}")
+        self.canvas.clear_ai_recommendation()
         self._trigger_analysis()
 
     def _on_key_flip_board(self, event=None) -> None:
@@ -197,11 +278,15 @@ class ChessOverlayApp(tk.Tk):
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
         flipped_text = "黑棋在下 (我方执黑)" if is_flipped else "白棋在下 (我方执白)"
         self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
-        self._trigger_analysis()
+        # Flipping changes which side counts as "bottom" in normal mode; the
+        # cached analysis already contains the side-to-move best move, so only
+        # the visibility needs to be refreshed.
+        self._render_analysis_ui()
 
     def _on_key_undo(self, event=None) -> None:
         """Undo last move / previous state."""
         if self.board_state.undo():
+            self.canvas.clear_selection()
             self.canvas.clear_ai_recommendation()
             self.canvas.redraw()
             self.status_bar.update_turn(self.board_state.get_turn_name(), self.board_state.is_bottom_turn())
@@ -222,6 +307,13 @@ class ChessOverlayApp(tk.Tk):
         if not from_sq or not to_sq:
             self.status_bar.show_key_action("→", "AI 仍在分析中，请稍候...")
             return
+        # With the longer unlimited-strength budget an analysis can take up to
+        # one second; never replay a move that belongs to an older position.
+        if self.engine_worker.latest_analysis_fen != self.board_state.get_fen():
+            self.status_bar.show_key_action(
+                "→", "AI 仍在分析当前局面，请稍候..."
+            )
+            return
 
         self.status_bar.show_key_action("→", f"AI 正在执行底层走子: {from_sq} -> {to_sq}")
 
@@ -241,16 +333,12 @@ class ChessOverlayApp(tk.Tk):
         )
 
     def _on_ai_move_completed(self, from_sq: str, to_sq: str) -> None:
-        """Callback when mouse automation finishes executing the move."""
-        from_coords = BoardState.algebraic_to_coords(from_sq)
-        to_coords = BoardState.algebraic_to_coords(to_sq)
-
-        if from_coords and to_coords:
-            # Update local board state
-            self.after(0, lambda: self._apply_ai_move_to_state(from_coords, to_coords, from_sq, to_sq))
+        """Callback (worker thread) when mouse automation finishes the move."""
+        self._engine_events.put(("ai_move_done", from_sq, to_sq))
 
     def _apply_ai_move_to_state(self, from_coords, to_coords, from_sq, to_sq) -> None:
         self.board_state.move_piece(from_coords, to_coords, auto_switch_turn=True)
+        self.canvas.clear_selection()
         self.canvas.clear_ai_recommendation()
         self.canvas.redraw()
         turn_name = self.board_state.get_turn_name()
@@ -258,7 +346,9 @@ class ChessOverlayApp(tk.Tk):
         self.status_bar.show_key_action("→", f"AI 已落子: {from_sq} -> {to_sq}")
         self._trigger_analysis()
 
-    # --- Board & Engine Coordination ---
+    # ------------------------------------------------------------------
+    # Board & Engine Coordination
+    # ------------------------------------------------------------------
 
     def _on_user_move(self, from_sq: Tuple[int, int], to_sq: Tuple[int, int]) -> None:
         """Triggered when player drags and drops any piece on the board."""
@@ -266,6 +356,8 @@ class ChessOverlayApp(tk.Tk):
         to_alg = BoardState.coords_to_algebraic(*to_sq)
 
         self.board_state.move_piece(from_sq, to_sq, auto_switch_turn=True)
+        self.canvas.clear_selection()
+        self.canvas.clear_ai_recommendation()
         self.canvas.redraw()
         turn_name = self.board_state.get_turn_name()
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
@@ -274,19 +366,296 @@ class ChessOverlayApp(tk.Tk):
 
     def _trigger_analysis(self) -> None:
         """Send current FEN to Stockfish background worker."""
+        # Keep the sandbox White/Black-to-move radio in sync with the actual
+        # turn after T, R, undo, sandbox moves, etc.
+        self.status_bar.set_sandbox_turn(self.board_state.turn == chess.WHITE)
         fen = self.board_state.get_fen()
         is_bottom = self.board_state.is_bottom_turn()
         self.engine_worker.request_analysis(fen, is_bottom)
 
-    def _on_engine_result(self, best_move: Optional[str], eval_str: str, from_sq: Optional[str], to_sq: Optional[str]) -> None:
-        """Callback from engine worker thread on analysis result."""
-        # Dispatch to Tkinter main thread
-        self.after(0, lambda: self._update_ui_with_analysis(best_move, eval_str, from_sq, to_sq))
+    # ------------------------------------------------------------------
+    # Overlay layer orchestration
+    # ------------------------------------------------------------------
 
-    def _update_ui_with_analysis(self, best_move: Optional[str], eval_str: str, from_sq: Optional[str], to_sq: Optional[str]) -> None:
-        is_bottom = self.board_state.is_bottom_turn()
-        self.status_bar.update_ai_analysis(best_move, eval_str, is_bottom)
-        if is_bottom and from_sq and to_sq:
+    def _set_overlay_hint(self, text: str, color: Optional[str] = None) -> None:
+        self.status_bar.update_overlay_hint(text, color)
+
+    # ------------------------------------------------------------------
+    # Sandbox-only per-color switches
+    # ------------------------------------------------------------------
+
+    def _sandbox_switches(self) -> dict:
+        return self.status_bar.get_sandbox_switches()
+
+    def _sandbox_layers_map(self) -> dict:
+        switches = self._sandbox_switches()
+        return {
+            chess.WHITE: switches["layers_white"],
+            chess.BLACK: switches["layers_black"],
+        }
+
+    def _sync_sandbox_switches_to_canvas(self, redraw: bool = False) -> None:
+        self.canvas.set_sandbox_layers(self._sandbox_layers_map(), redraw=redraw)
+
+    def _hint_visible_for_current_state(self) -> bool:
+        if self.board_state.sandbox_mode:
+            switches = self._sandbox_switches()
+            if self.board_state.turn == chess.WHITE:
+                return switches["hint_white"]
+            return switches["hint_black"]
+        return self.board_state.is_bottom_turn()
+
+    def _layers_enabled_for_current_state(self) -> bool:
+        if self.board_state.sandbox_mode:
+            switches = self._sandbox_switches()
+            if self.board_state.turn == chess.WHITE:
+                return switches["layers_white"]
+            return switches["layers_black"]
+        return True
+
+    def _render_analysis_ui(self) -> None:
+        """Refresh the AI hint/status from the cached analysis of this FEN."""
+        cache = self._analysis_cache
+        if cache is None:
+            return
+        fen, best_move, eval_str, from_sq, to_sq = cache
+        if fen != self.board_state.get_fen():
+            return
+
+        hint_visible = self._hint_visible_for_current_state()
+        self.status_bar.update_ai_analysis(
+            best_move,
+            eval_str,
+            self.board_state.is_bottom_turn(),
+            sandbox=self.board_state.sandbox_mode,
+            hint_enabled=hint_visible,
+        )
+        if hint_visible and best_move and from_sq and to_sq:
             self.canvas.set_ai_recommendation(from_sq, to_sq)
         else:
             self.canvas.clear_ai_recommendation()
+
+    def _on_sandbox_switch_change(self) -> None:
+        """One of the four sandbox checkboxes changed."""
+        if not self.board_state.sandbox_mode:
+            return
+        self._sync_sandbox_switches_to_canvas(redraw=True)
+        self._render_analysis_ui()
+        # Refresh the selected piece's gain request (or the off-layer hint).
+        self._on_selection_change(self.canvas.selected_square)
+
+    def _on_sandbox_turn_change(self, is_white: bool) -> None:
+        """Sandbox radio: explicitly choose which side is to move."""
+        if not self.board_state.sandbox_mode:
+            return
+        desired = chess.WHITE if is_white else chess.BLACK
+        if self.board_state.turn == desired:
+            return
+
+        self.board_state.set_turn(desired)
+        self.canvas.clear_selection()
+        self.canvas.clear_ai_recommendation()
+        self.canvas.redraw()
+        self.status_bar.update_turn(
+            self.board_state.get_turn_name(), self.board_state.is_bottom_turn()
+        )
+        # Re-run analysis so the recommendation arrow and the risk/gain layers
+        # are recalculated for the newly selected side to move.
+        self._trigger_analysis()
+
+    def _on_ai_strength_change(self, unlimited: bool, elo: int) -> None:
+        """Apply a new AI strength and refresh everything derived from it."""
+        self.engine_worker.set_strength(unlimited, elo)
+        # The cached result belongs to the old strength setting.
+        self._analysis_cache = None
+        self.canvas.clear_ai_recommendation()
+        self._trigger_analysis()
+        # Re-score the selected piece (if any) under the new strength.
+        self._on_selection_change(self.canvas.selected_square)
+
+    def _on_selection_change(self, square: Optional[Tuple[int, int]]) -> None:
+        """React to a piece being selected/deselected on the board."""
+        # Invalidate any in-flight score request and discard cached scores.
+        self._active_score_request_id = None
+        self._active_score_key = None
+        self.engine_worker.cancel_move_scores()
+        self.canvas.clear_move_scores(redraw=False)
+
+        if self.board_state.sandbox_mode and not self._layers_enabled_for_current_state():
+            self._set_overlay_hint(
+                "沙盒: 该方风险/收益已关闭", config.COLOR_STATUS_MUTED
+            )
+            return
+
+        if not self.engine_worker.is_running:
+            self._set_overlay_hint(
+                "引擎未就绪 · 仅显示风险层", config.COLOR_STATUS_WARNING
+            )
+            return
+
+        if square is None:
+            self._set_overlay_hint(DEFAULT_RISK_HINT)
+            return
+
+        board = self.board_state.get_board_copy()
+        piece = board.piece_at(chess.square(square[0], square[1]))
+        if piece is None:
+            self._set_overlay_hint(DEFAULT_RISK_HINT)
+            return
+
+        if piece.color != board.turn:
+            self._set_overlay_hint(
+                "风险: 该棋子不是当前走棋方", config.COLOR_STATUS_MUTED
+            )
+            return
+
+        if not board.is_valid():
+            self._set_overlay_hint(
+                "局面不合法 · 未计算落点收益", config.COLOR_STATUS_WARNING
+            )
+            return
+
+        moves = analysis.get_legal_moves_from(board, square)
+        if not moves:
+            self._set_overlay_hint(
+                "风险: 该棋子没有合法落点", config.COLOR_STATUS_MUTED
+            )
+            return
+
+        from_alg = BoardState.coords_to_algebraic(*square)
+        fen = self.board_state.get_fen()
+
+        self._score_request_id += 1
+        request_id = self._score_request_id
+        self._active_score_request_id = request_id
+        self._active_score_key = (fen, from_alg)
+
+        self._set_overlay_hint(
+            f"收益: 正在分析 {from_alg} 的落点…", config.COLOR_STATUS_ACCENT
+        )
+        self.engine_worker.request_move_scores(
+            fen, from_alg, [move.uci() for move in moves], request_id
+        )
+
+    def _apply_move_scores(
+        self,
+        request_id: int,
+        fen: str,
+        from_square: str,
+        scores: dict,
+        error: Optional[str],
+    ) -> None:
+        """Apply a completed score result if it still matches the selection."""
+        if request_id != self._active_score_request_id:
+            return
+        if (fen, from_square) != self._active_score_key:
+            return
+
+        selected = self.canvas.selected_square
+        if selected is None:
+            return
+        if BoardState.coords_to_algebraic(*selected) != from_square:
+            return
+        if self.board_state.get_fen() != fen:
+            return
+
+        if error or not scores:
+            self.canvas.set_move_scores(fen, from_square, {})
+            self._set_overlay_hint(
+                "收益: 落点评分暂不可用", config.COLOR_STATUS_WARNING
+            )
+            return
+
+        self.canvas.set_move_scores(fen, from_square, scores)
+        self._set_overlay_hint(
+            DEFAULT_GAIN_HINT, config.COLOR_STATUS_SUCCESS
+        )
+
+    # ------------------------------------------------------------------
+    # Engine event bridge
+    # ------------------------------------------------------------------
+
+    def _on_engine_result(
+        self,
+        best_move: Optional[str],
+        eval_str: str,
+        from_sq: Optional[str],
+        to_sq: Optional[str],
+    ) -> None:
+        """Called on the worker thread: enqueue for the Tk main thread."""
+        self._engine_events.put(
+            (
+                "analysis",
+                best_move,
+                eval_str,
+                from_sq,
+                to_sq,
+                self.engine_worker.latest_analysis_fen,
+            )
+        )
+
+    def _on_move_score_result(
+        self,
+        request_id: int,
+        fen: str,
+        from_square: str,
+        scores: dict,
+        error: Optional[str],
+    ) -> None:
+        """Called on the worker thread: enqueue for the Tk main thread."""
+        self._engine_events.put(
+            ("move_scores", request_id, fen, from_square, scores, error)
+        )
+
+    def _poll_engine_events(self) -> None:
+        """Drain worker events on the Tk main thread (thread-safe UI updates)."""
+        try:
+            while True:
+                try:
+                    event = self._engine_events.get_nowait()
+                except queue.Empty:
+                    break
+
+                kind = event[0]
+                if kind == "analysis":
+                    _, best_move, eval_str, from_sq, to_sq, fen = event
+                    # Ignore results for a position we have already left.
+                    if fen is not None and fen != self.board_state.get_fen():
+                        continue
+                    self._update_ui_with_analysis(best_move, eval_str, from_sq, to_sq)
+                elif kind == "move_scores":
+                    _, request_id, fen, from_square, scores, error = event
+                    self._apply_move_scores(
+                        request_id, fen, from_square, scores, error
+                    )
+                elif kind == "ai_move_done":
+                    _, from_sq, to_sq = event
+                    from_coords = BoardState.algebraic_to_coords(from_sq)
+                    to_coords = BoardState.algebraic_to_coords(to_sq)
+                    if from_coords and to_coords:
+                        self._apply_ai_move_to_state(
+                            from_coords, to_coords, from_sq, to_sq
+                        )
+        except Exception as exc:
+            print(f"[App] Engine event handling error: {exc}")
+
+        try:
+            self.after(40, self._poll_engine_events)
+        except tk.TclError:
+            pass
+
+    def _update_ui_with_analysis(
+        self,
+        best_move: Optional[str],
+        eval_str: str,
+        from_sq: Optional[str],
+        to_sq: Optional[str],
+    ) -> None:
+        self._analysis_cache = (
+            self.board_state.get_fen(),
+            best_move,
+            eval_str,
+            from_sq,
+            to_sq,
+        )
+        self._render_analysis_ui()

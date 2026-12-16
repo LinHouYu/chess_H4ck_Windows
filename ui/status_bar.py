@@ -1,10 +1,10 @@
 """
-Top 60px status bar component.
-Displays game turn, key press feedback, AI evaluation/recommendation,
-and acts as the draggable handle to move the window.
+Top status bar component.
+Displays game turn, key press feedback, AI evaluation/recommendation, the
+window transparency slider, the active overlay-layer hint, and acts as the
+draggable handle to move the window.
 """
 import tkinter as tk
-from tkinter import ttk
 from typing import Callable, Optional
 import os
 from PIL import Image, ImageTk
@@ -12,20 +12,55 @@ import config
 
 
 class StatusBar(tk.Frame):
-    def __init__(self, parent, on_drag_start: Callable, on_drag_motion: Callable):
+    def __init__(
+        self,
+        parent,
+        on_drag_start: Callable,
+        on_drag_motion: Callable,
+        on_alpha_change: Optional[Callable[[float], None]] = None,
+        initial_alpha: float = config.DEFAULT_WINDOW_ALPHA,
+        on_sandbox_change: Optional[Callable[[], None]] = None,
+        on_sandbox_turn_change: Optional[Callable[[bool], None]] = None,
+        on_ai_strength_change: Optional[Callable[[bool, int], None]] = None,
+    ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
 
         self.on_drag_start = on_drag_start
         self.on_drag_motion = on_drag_motion
+        self.on_alpha_change = on_alpha_change
+        self.on_sandbox_change = on_sandbox_change
+        self.on_sandbox_turn_change = on_sandbox_turn_change
+        self.on_ai_strength_change = on_ai_strength_change
+        self._initial_alpha = initial_alpha
         self.logo_img = None
+        # Strength state applied to the engine (not necessarily the text
+        # currently sitting in the ELO entry before Apply is pressed).
+        self._ai_engine_elo_min = int(config.ENGINE_ELO_MIN)
+        self._ai_engine_elo_max = int(config.ENGINE_ELO_MAX)
+        self._applied_ai_unlimited = bool(config.DEFAULT_AI_UNLIMITED)
+        self._applied_ai_elo = int(config.DEFAULT_AI_ELO)
 
         # String variables for dynamic updates
-        self.var_turn = tk.StringVar(value="当前回合: 白棋 (我方/底部)")
-        self.var_mode = tk.StringVar(value="[对局模式]")
-        self.var_ai_move = tk.StringVar(value="AI推荐: 计算中...")
-        self.var_eval = tk.StringVar(value="评分: 0.00")
+        self.var_turn = tk.StringVar(value="♙ 白棋 · 我方/底部")
+        self.var_mode = tk.StringVar(value="[对局]")
+        self.var_ai_move = tk.StringVar(value="AI: 计算中...")
+        self.var_eval = tk.StringVar(value="白评: 0.00")
         self.var_key_log = tk.StringVar(value="快捷键: ESC退出 | R重置 | M沙盒 | T切回合 | F翻转 | ←撤销 | →AI代走")
+        self.var_alpha = tk.StringVar(value=f"{int(round(initial_alpha * 100))}%")
+        self.var_overlay = tk.StringVar(value="风险: 数字=敌方攻击子数 · 越红越危险")
+        # Sandbox-only switches: each side can show/hide its next-move hint
+        # and its attack-risk / move-gain layers.
+        self.var_sandbox_white_hint = tk.BooleanVar(value=True)
+        self.var_sandbox_white_layers = tk.BooleanVar(value=True)
+        self.var_sandbox_black_hint = tk.BooleanVar(value=True)
+        self.var_sandbox_black_layers = tk.BooleanVar(value=True)
+        # 1 = White to move, 0 = Black to move.
+        self.var_sandbox_turn = tk.IntVar(value=1)
+        # AI strength controls
+        self.var_ai_unlimited = tk.BooleanVar(value=config.DEFAULT_AI_UNLIMITED)
+        self.var_ai_elo = tk.StringVar(value=str(config.DEFAULT_AI_ELO))
+        self.var_ai_strength_status = tk.StringVar(value="")
 
         self._build_ui()
         self._bind_drag_events()
@@ -89,6 +124,7 @@ class StatusBar(tk.Frame):
         # Bottom row: Key hints / latest pressed key action feedback
         bottom_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
         bottom_row.pack(fill=tk.X, padx=10, pady=(0, 4))
+        self.bottom_row = bottom_row
 
         self.lbl_key_log = tk.Label(
             bottom_row,
@@ -98,6 +134,337 @@ class StatusBar(tk.Frame):
             bg=config.COLOR_STATUS_BG
         )
         self.lbl_key_log.pack(side=tk.LEFT)
+
+        # The key-hint row is swapped for the four sandbox switches only while
+        # sandbox mode is active.  Normal play mode never shows them.
+        self.sandbox_frame = tk.Frame(bottom_row, bg=config.COLOR_STATUS_BG)
+        self._create_sandbox_check(
+            "白·提示", self.var_sandbox_white_hint
+        )
+        self._create_sandbox_check(
+            "白·风险/收益", self.var_sandbox_white_layers
+        )
+        self._create_sandbox_check(
+            "黑·提示", self.var_sandbox_black_hint
+        )
+        self._create_sandbox_check(
+            "黑·风险/收益", self.var_sandbox_black_layers
+        )
+        self._create_sandbox_radio("白走", 1)
+        self._create_sandbox_radio("黑走", 0)
+
+        # AI strength row: unlimited switch + custom ELO
+        strength_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
+        strength_row.pack(fill=tk.X, padx=10, pady=(0, 2))
+        self.strength_row = strength_row
+
+        tk.Label(
+            strength_row,
+            text="AI棋力",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.chk_ai_unlimited = tk.Checkbutton(
+            strength_row,
+            text="无限制",
+            variable=self.var_ai_unlimited,
+            command=self._on_ai_unlimited_toggle,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.chk_ai_unlimited.pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(
+            strength_row,
+            text="ELO",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT, padx=(0, 3))
+        self.entry_ai_elo = tk.Entry(
+            strength_row,
+            textvariable=self.var_ai_elo,
+            width=5,
+            font=("Segoe UI", 8),
+            bg=config.COLOR_STATUS_BG,
+            fg=config.COLOR_STATUS_TEXT,
+            insertbackground=config.COLOR_STATUS_TEXT,
+            justify="center",
+            relief="flat",
+            highlightthickness=0,
+            bd=0,
+        )
+        self.entry_ai_elo.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_ai_elo.bind("<Return>", self._on_ai_strength_apply_event)
+        self.entry_ai_elo.bind("<KP_Enter>", self._on_ai_strength_apply_event)
+        self.btn_ai_apply = tk.Button(
+            strength_row,
+            text="应用",
+            command=self._on_ai_strength_apply,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg="#3f3f46",
+            activebackground="#52525b",
+            activeforeground=config.COLOR_STATUS_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=6,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.btn_ai_apply.pack(side=tk.LEFT, padx=(0, 8))
+        self.lbl_ai_strength_status = tk.Label(
+            strength_row,
+            textvariable=self.var_ai_strength_status,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        )
+        self.lbl_ai_strength_status.pack(side=tk.LEFT)
+
+        # Fourth row: transparency slider + active overlay layer hint
+        alpha_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
+        alpha_row.pack(fill=tk.X, padx=10, pady=(0, 2))
+
+        tk.Label(
+            alpha_row,
+            text="透明度",
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+        ).pack(side=tk.LEFT)
+
+        min_pct = int(round(config.MIN_WINDOW_ALPHA * 100))
+        max_pct = int(round(config.MAX_WINDOW_ALPHA * 100))
+        self.alpha_scale = tk.Scale(
+            alpha_row,
+            from_=min_pct,
+            to=max_pct,
+            orient=tk.HORIZONTAL,
+            resolution=1,
+            showvalue=False,
+            length=104,
+            width=9,
+            sliderlength=16,
+            bg=config.COLOR_STATUS_BG,
+            troughcolor="#3f3f46",
+            activebackground=config.COLOR_STATUS_ACCENT,
+            highlightthickness=0,
+            bd=0,
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=self._on_alpha_scale,
+        )
+        self.alpha_scale.set(int(round(self._initial_alpha * 100)))
+        self.alpha_scale.pack(side=tk.LEFT, padx=(6, 4))
+
+        self.lbl_alpha = tk.Label(
+            alpha_row,
+            textvariable=self.var_alpha,
+            font=("Segoe UI", 8, "bold"),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            width=4,
+            anchor="w",
+        )
+        self.lbl_alpha.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_overlay = tk.Label(
+            alpha_row,
+            textvariable=self.var_overlay,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_MUTED,
+            bg=config.COLOR_STATUS_BG,
+            anchor="w",
+        )
+        self.lbl_overlay.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self._update_ai_strength_widget_state()
+        self._refresh_ai_strength_status()
+
+    def _create_sandbox_check(self, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
+        cb = tk.Checkbutton(
+            self.sandbox_frame,
+            text=text,
+            variable=variable,
+            command=self._on_sandbox_toggle,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        cb.pack(side=tk.LEFT, padx=(0, 4))
+        return cb
+
+    def _create_sandbox_radio(self, text: str, value: int) -> tk.Radiobutton:
+        rb = tk.Radiobutton(
+            self.sandbox_frame,
+            text=text,
+            variable=self.var_sandbox_turn,
+            value=value,
+            command=self._on_sandbox_turn_radio,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        rb.pack(side=tk.LEFT, padx=(0, 2))
+        return rb
+
+    def _on_sandbox_turn_radio(self) -> None:
+        if self.on_sandbox_turn_change:
+            self.on_sandbox_turn_change(bool(self.var_sandbox_turn.get()))
+
+    def set_sandbox_turn(self, is_white: bool) -> None:
+        """Sync the sandbox White/Black-to-move radio without firing callbacks."""
+        self.var_sandbox_turn.set(1 if is_white else 0)
+
+    def _on_sandbox_toggle(self) -> None:
+        if self.on_sandbox_change:
+            self.on_sandbox_change()
+
+    def set_sandbox_controls_visible(self, visible: bool) -> None:
+        """Show the four sandbox switches instead of the key-hint line."""
+        if visible:
+            if self.lbl_key_log.winfo_manager():
+                self.lbl_key_log.pack_forget()
+            if not self.sandbox_frame.winfo_manager():
+                self.sandbox_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        else:
+            if self.sandbox_frame.winfo_manager():
+                self.sandbox_frame.pack_forget()
+            if not self.lbl_key_log.winfo_manager():
+                self.lbl_key_log.pack(side=tk.LEFT)
+
+    def get_sandbox_switches(self) -> dict:
+        """Current state of the four sandbox switches."""
+        return {
+            "hint_white": bool(self.var_sandbox_white_hint.get()),
+            "layers_white": bool(self.var_sandbox_white_layers.get()),
+            "hint_black": bool(self.var_sandbox_black_hint.get()),
+            "layers_black": bool(self.var_sandbox_black_layers.get()),
+        }
+
+    # ------------------------------------------------------------------
+    # AI strength controls
+    # ------------------------------------------------------------------
+
+    def _parse_ai_elo(self) -> Optional[int]:
+        try:
+            value = int(str(self.var_ai_elo.get()).strip())
+        except (TypeError, ValueError):
+            return None
+        if value < config.AI_ELO_MIN or value > config.AI_ELO_MAX:
+            return None
+        return value
+
+    def _on_ai_strength_apply_event(self, event=None):
+        self._on_ai_strength_apply()
+        return "break"
+
+    def _on_ai_strength_apply(self) -> None:
+        elo = self._parse_ai_elo()
+        if elo is None:
+            self.var_ai_strength_status.set(
+                f"ELO 需在 {config.AI_ELO_MIN}–{config.AI_ELO_MAX}"
+            )
+            return
+        self.var_ai_elo.set(str(elo))
+        self._apply_ai_strength(elo)
+
+    def _on_ai_unlimited_toggle(self) -> None:
+        unlimited = bool(self.var_ai_unlimited.get())
+        if not unlimited:
+            elo = self._parse_ai_elo()
+            if elo is None:
+                # Revert the checkbox rather than silently using a bad ELO.
+                self.var_ai_unlimited.set(True)
+                self._update_ai_strength_widget_state()
+                self.var_ai_strength_status.set(
+                    f"ELO 需在 {config.AI_ELO_MIN}–{config.AI_ELO_MAX}"
+                )
+                return
+        else:
+            elo = None
+        self._apply_ai_strength(elo)
+
+    def _apply_ai_strength(self, elo: Optional[int]) -> None:
+        unlimited = bool(self.var_ai_unlimited.get())
+        if elo is None:
+            elo = self._applied_ai_elo
+        self._applied_ai_unlimited = unlimited
+        self._applied_ai_elo = elo
+        self._update_ai_strength_widget_state()
+        self._refresh_ai_strength_status()
+        if self.on_ai_strength_change:
+            self.on_ai_strength_change(unlimited, elo)
+
+    def _update_ai_strength_widget_state(self) -> None:
+        state = "disabled" if bool(self.var_ai_unlimited.get()) else "normal"
+        self.entry_ai_elo.config(state=state)
+        self.btn_ai_apply.config(state=state)
+
+    def _refresh_ai_strength_status(self) -> None:
+        if self._applied_ai_unlimited:
+            self.var_ai_strength_status.set("全强度")
+            return
+        effective = max(
+            self._ai_engine_elo_min,
+            min(self._ai_engine_elo_max, self._applied_ai_elo),
+        )
+        if effective != self._applied_ai_elo:
+            self.var_ai_strength_status.set(f"限力 {effective}（引擎上限）")
+        else:
+            self.var_ai_strength_status.set(f"限力 {effective}")
+
+    def set_ai_engine_bounds(self, elo_min: int, elo_max: int) -> None:
+        """Update the engine's real UCI_Elo range and refresh the status text."""
+        self._ai_engine_elo_min = int(elo_min)
+        self._ai_engine_elo_max = int(elo_max)
+        self._refresh_ai_strength_status()
+
+    def _on_alpha_scale(self, value: str) -> None:
+        """Called while the transparency slider is moved."""
+        try:
+            percent = int(round(float(value)))
+        except (TypeError, ValueError):
+            return
+        self.var_alpha.set(f"{percent}%")
+        if self.on_alpha_change:
+            self.on_alpha_change(percent / 100.0)
+
+    def update_overlay_hint(self, text: str, color: Optional[str] = None) -> None:
+        """Describe the currently displayed analysis layer under the slider."""
+        self.var_overlay.set(text)
+        self.lbl_overlay.config(fg=color or config.COLOR_STATUS_MUTED)
 
     def _bind_drag_events(self) -> None:
         """Bind mouse drag events on all child widgets to drag the main window."""
@@ -111,7 +478,11 @@ class StatusBar(tk.Frame):
     def update_turn(self, turn_name: str, is_bottom_turn: bool) -> None:
         """Update current turn display."""
         color_prefix = "♙ " if "白棋" in turn_name else "♟ "
-        self.var_turn.set(f"{color_prefix}回合: {turn_name}")
+        # Compact form so the turn + mode + AI hint + eval all fit the 560px
+        # top row without labels colliding in sandbox/normal mode.
+        side_text = "我方/底部" if is_bottom_turn else "对手/顶部"
+        color_text = "白棋" if "白棋" in turn_name else "黑棋"
+        self.var_turn.set(f"{color_prefix}{color_text} · {side_text}")
         if is_bottom_turn:
             self.lbl_turn.config(fg=config.COLOR_STATUS_TEXT)
         else:
@@ -120,27 +491,52 @@ class StatusBar(tk.Frame):
     def update_mode(self, is_sandbox: bool) -> None:
         """Update sandbox/normal mode badge."""
         if is_sandbox:
-            self.var_mode.set("[自由沙盒编辑]")
+            # Keep the top row compact; the old 6-character badge squeezed the
+            # AI hint/eval labels out of the 560px-wide window.
+            self.var_mode.set("[沙盒]")
             self.lbl_mode.config(fg=config.COLOR_STATUS_WARNING)
         else:
-            self.var_mode.set("[对局模式]")
+            self.var_mode.set("[对局]")
             self.lbl_mode.config(fg=config.COLOR_STATUS_ACCENT)
 
-    def update_ai_analysis(self, best_move: Optional[str], eval_str: str, is_bottom_turn: bool) -> None:
+    def update_ai_analysis(
+        self,
+        best_move: Optional[str],
+        eval_str: str,
+        is_bottom_turn: bool,
+        sandbox: bool = False,
+        hint_enabled: bool = True,
+    ) -> None:
         """Update AI recommendation and evaluation text."""
-        self.var_eval.set(f"评分: {eval_str}")
+        self.var_eval.set(f"白评: {eval_str}")
+        if sandbox:
+            if not hint_enabled:
+                self.var_ai_move.set("AI: 提示关闭")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
+            elif best_move:
+                if len(best_move) >= 4:
+                    move_display = f"{best_move[:2]}→{best_move[2:4]}"
+                else:
+                    move_display = best_move
+                self.var_ai_move.set(f"AI {move_display}")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_SUCCESS)
+            else:
+                self.var_ai_move.set("AI: 计算中")
+                self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
+            return
+
         if not is_bottom_turn:
-            self.var_ai_move.set("AI: 等待对手落子...")
+            self.var_ai_move.set("AI: 等待对手")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
         elif best_move:
             if len(best_move) >= 4:
-                move_display = f"{best_move[:2]} -> {best_move[2:4]}"
+                move_display = f"{best_move[:2]}→{best_move[2:4]}"
             else:
                 move_display = best_move
-            self.var_ai_move.set(f"AI推荐: {move_display}")
+            self.var_ai_move.set(f"AI {move_display}")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_SUCCESS)
         else:
-            self.var_ai_move.set("AI: 思考中...")
+            self.var_ai_move.set("AI: 计算中")
             self.lbl_ai_move.config(fg=config.COLOR_STATUS_MUTED)
 
     def show_key_action(self, key_name: str, action_desc: str) -> None:

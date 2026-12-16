@@ -8,7 +8,12 @@ import chess
 
 from config import STOCKFISH_PATH
 from core.board_state import BoardState
-from core.engine import EngineWorker
+from core.engine import (
+    EngineWorker,
+    analysis_limit,
+    move_eval_limit,
+    strength_options,
+)
 from core.mouse_controller import MouseController
 
 
@@ -40,12 +45,42 @@ class TestBoardState(unittest.TestCase):
         self.assertEqual(self.bs.get_piece(4, 1), 'P')
         self.assertIsNone(self.bs.get_piece(4, 3))
 
+    def test_fen_tracks_undo_reset_and_turn_toggle(self):
+        """The engine must never analyze a stale position after these actions."""
+        start_fen = self.bs.get_fen()
+        self.bs.move_piece((4, 1), (4, 3))
+        self.assertNotEqual(self.bs.get_fen(), start_fen)
+
+        self.bs.undo()
+        self.assertEqual(self.bs.get_fen(), start_fen)
+
+        self.bs.toggle_turn()
+        self.assertIn(" b ", self.bs.get_fen())
+        self.bs.toggle_turn()
+        self.assertIn(" w ", self.bs.get_fen())
+
+        self.bs.move_piece((4, 1), (4, 3))
+        self.bs.reset()
+        self.assertEqual(self.bs.get_fen(), start_fen)
+
     def test_forced_toggle_turn(self):
         self.assertEqual(self.bs.turn, chess.WHITE)
         self.bs.toggle_turn()
         self.assertEqual(self.bs.turn, chess.BLACK)
         self.bs.toggle_turn()
         self.assertEqual(self.bs.turn, chess.WHITE)
+
+    def test_set_turn_for_sandbox_switch(self):
+        start_fen = self.bs.get_fen()
+        self.bs.set_turn(chess.BLACK)
+        self.assertEqual(self.bs.turn, chess.BLACK)
+        self.assertIn(" b ", self.bs.get_fen())
+        # Selecting the current side again must be a no-op.
+        self.bs.set_turn(chess.BLACK)
+        self.assertEqual(self.bs.turn, chess.BLACK)
+        self.bs.set_turn(chess.WHITE)
+        self.assertEqual(self.bs.turn, chess.WHITE)
+        self.assertEqual(self.bs.get_fen(), start_fen)
 
     def test_sandbox_free_placement(self):
         # Move queen illegally to any random square in sandbox
@@ -143,6 +178,158 @@ class TestEngineWorker(unittest.TestCase):
         self.assertIsNotNone(from_sq)
         self.assertIsNotNone(to_sq)
         print(f"Engine test passed! Best move: {best_move}, Eval: {eval_str}")
+
+    def test_move_scores_for_selected_piece(self):
+        if not os.path.exists(STOCKFISH_PATH):
+            self.skipTest("Stockfish binary not found")
+
+        results = []
+        worker = EngineWorker(move_score_callback=lambda *args: results.append(args))
+        self.assertTrue(worker.start())
+
+        bs = BoardState()
+        moves = [
+            move.uci()
+            for move in bs.get_board_copy().legal_moves
+            if move.from_square == chess.G1
+        ]
+        worker.request_move_scores(bs.get_fen(), "g1", moves, 77)
+
+        import time
+        for _ in range(100):
+            if results:
+                break
+            time.sleep(0.05)
+
+        worker.stop()
+        self.assertTrue(results, "move-score callback was not called")
+        request_id, fen, from_sq, scores, error = results[-1]
+        self.assertEqual(request_id, 77)
+        self.assertEqual(fen, bs.get_fen())
+        self.assertEqual(from_sq, "g1")
+        self.assertIsNone(error)
+        self.assertEqual(set(scores.keys()), {chess.F3, chess.H3})
+        for square, score in scores.items():
+            self.assertEqual(score.to_square, square)
+            self.assertTrue(score.cp is not None or score.mate is not None)
+        print(
+            "Move score test passed:",
+            {chess.square_name(k): v.label for k, v in scores.items()},
+        )
+
+    def test_best_move_available_regardless_of_bottom_flag(self):
+        """The UI gates hint visibility itself (sandbox switches / F flip)."""
+        if not os.path.exists(STOCKFISH_PATH):
+            self.skipTest("Stockfish binary not found")
+
+        results = []
+        worker = EngineWorker(callback=lambda *args: results.append(args))
+        self.assertTrue(worker.start())
+        bs = BoardState()
+        # False used to mean "don't calculate a best move"; now the worker
+        # always reports the side-to-move best move and the UI decides whether
+        # to display it.
+        worker.request_analysis(bs.get_fen(), False)
+
+        import time
+        for _ in range(100):
+            if results:
+                break
+            time.sleep(0.05)
+
+        worker.stop()
+        self.assertTrue(results, "analysis callback was not called")
+        best_move, _eval_str, from_sq, to_sq = results[-1]
+        self.assertIsNotNone(best_move)
+        self.assertIsNotNone(from_sq)
+        self.assertIsNotNone(to_sq)
+
+
+class TestEngineQueuePolicy(unittest.TestCase):
+    @staticmethod
+    def _tasks(worker):
+        return list(worker._queue.queue)
+
+    def test_score_request_keeps_pending_analysis(self):
+        worker = EngineWorker()
+        worker.request_analysis("fen-1", True)
+        worker.request_move_scores("fen-1", "g1", ["g1f3"], 1)
+        self.assertEqual([task[0] for task in self._tasks(worker)], ["analysis", "move_scores"])
+
+        # A newer score request replaces the old one but keeps the analysis.
+        worker.request_move_scores("fen-1", "g1", ["g1h3"], 2)
+        tasks = self._tasks(worker)
+        self.assertEqual([task[0] for task in tasks], ["analysis", "move_scores"])
+        self.assertEqual(tasks[-1][-1], 2)
+
+        worker.cancel_move_scores()
+        self.assertEqual([task[0] for task in self._tasks(worker)], ["analysis"])
+
+        # A new position makes any pending score request stale.
+        worker.request_move_scores("fen-2", "g2", ["g2g3"], 3)
+        worker.request_analysis("fen-2", False)
+        tasks = self._tasks(worker)
+        self.assertEqual([task[0] for task in tasks], ["analysis"])
+        self.assertEqual(tasks[0][1], "fen-2")
+
+    def test_strength_change_survives_analysis_refresh(self):
+        worker = EngineWorker()
+        worker.set_strength(True, 3500)
+        worker.request_analysis("fen-1", True)
+        self.assertEqual(
+            [task[0] for task in self._tasks(worker)],
+            ["set_strength", "analysis"],
+        )
+
+        # A second strength change must still be applied before the fresh
+        # analysis, even though the older pending strength task is replaced.
+        worker.set_strength(False, 2000)
+        worker.request_analysis("fen-2", True)
+        self.assertEqual(
+            [task[0] for task in self._tasks(worker)],
+            ["set_strength", "analysis"],
+        )
+        self.assertEqual(worker.ai_elo, 2000)
+        self.assertFalse(worker.ai_unlimited)
+
+
+class TestAIStrength(unittest.TestCase):
+    def test_unlimited_disables_limit_strength(self):
+        self.assertEqual(
+            strength_options(True, 3500, 1320, 3190),
+            {"UCI_LimitStrength": False},
+        )
+
+    def test_elo_is_clamped_to_engine_bounds(self):
+        self.assertEqual(
+            strength_options(False, 3500, 1320, 3190)["UCI_Elo"], 3190
+        )
+        self.assertEqual(
+            strength_options(False, 500, 1320, 3190)["UCI_Elo"], 1320
+        )
+
+    def test_elo_in_range_is_preserved(self):
+        self.assertEqual(
+            strength_options(False, 2000, 1320, 3190)["UCI_Elo"], 2000
+        )
+
+    def test_defaults_match_requested_3500(self):
+        from config import DEFAULT_AI_ELO, DEFAULT_AI_UNLIMITED
+
+        self.assertEqual(DEFAULT_AI_ELO, 3500)
+        self.assertFalse(DEFAULT_AI_UNLIMITED)
+
+    def test_analysis_search_profiles_are_fixed(self):
+        limited = analysis_limit(False)
+        self.assertEqual((limited.depth, limited.time), (15, 0.5))
+        unlimited = analysis_limit(True)
+        self.assertEqual((unlimited.depth, unlimited.time), (30, 1.0))
+
+    def test_move_score_search_profiles_have_time_cap(self):
+        limited = move_eval_limit(False)
+        self.assertEqual((limited.depth, limited.time), (12, 1.0))
+        unlimited = move_eval_limit(True)
+        self.assertEqual((unlimited.depth, unlimited.time), (16, 1.0))
 
 
 if __name__ == "__main__":

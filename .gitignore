@@ -179,3 +179,9 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Stockfish binary extracted locally from the bundled zip
+stockfish-windows-x86-64-avx2.exe
+
+# Generated release archives (uploaded to GitHub Releases, not committed)
+release/
