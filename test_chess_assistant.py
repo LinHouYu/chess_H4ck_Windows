@@ -126,7 +126,16 @@ class TestBoardState(unittest.TestCase):
         self.assertEqual(self.bs.bottom_color, chess.BLACK)
         # Turn is still White, so now bottom turn is False (playing as Black)
         self.assertFalse(self.bs.is_bottom_turn())
-        self.assertEqual(self.bs.get_turn_name(), "白棋 (对手/顶部)")
+        self.assertEqual(self.bs.get_turn_name(), "白棋 (对手)")
+
+    def test_player_color_is_the_legacy_bottom_color_alias(self):
+        # Board orientation is now independent (canvas.flipped); this property
+        # represents which color the player controls, not where it is drawn.
+        self.assertEqual(self.bs.player_color, chess.WHITE)
+        self.bs.player_color = chess.BLACK
+        self.assertEqual(self.bs.bottom_color, chess.BLACK)
+        self.assertFalse(self.bs.is_player_turn())
+        self.assertFalse(self.bs.is_bottom_turn())
 
     def test_algebraic_conversions(self):
         self.assertEqual(BoardState.coords_to_algebraic(4, 1), "e2")

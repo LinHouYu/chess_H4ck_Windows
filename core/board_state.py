@@ -11,7 +11,8 @@ class BoardState:
     def __init__(self, bottom_color: chess.Color = chess.WHITE):
         """
         Initialize the board state.
-        :param bottom_color: The color displayed at the bottom (default: chess.WHITE)
+        :param bottom_color: Legacy name for the player's color (default: chess.WHITE).
+            Board orientation is independent and lives on the canvas flip state.
         """
         self.bottom_color: chess.Color = bottom_color
         self.sandbox_mode: bool = False
@@ -199,10 +200,21 @@ class BoardState:
         self.sandbox_mode = not self.sandbox_mode
         return self.sandbox_mode
 
+    @property
+    def player_color(self) -> chess.Color:
+        """The color the user is playing (bottom_color is the legacy name)."""
+        return self.bottom_color
+
+    @player_color.setter
+    def player_color(self, color: chess.Color) -> None:
+        self.bottom_color = color
+
     def toggle_bottom_color(self) -> chess.Color:
-        """Toggle bottom player color between White and Black."""
+        """Toggle the player's color between White and Black."""
         self.bottom_color = not self.bottom_color
         return self.bottom_color
+
+    toggle_player_color = toggle_bottom_color
 
     def reset(self) -> None:
         """Reset board to standard initial chess position."""
@@ -227,13 +239,17 @@ class BoardState:
             return False
 
     def is_bottom_turn(self) -> bool:
-        """Check if it is currently the bottom player's turn."""
-        return self.turn == self.bottom_color
+        """Whether it is the player's turn (legacy method name)."""
+        return self.is_player_turn()
+
+    def is_player_turn(self) -> bool:
+        """Whether the current side to move belongs to the player."""
+        return self.turn == self.player_color
 
     def get_turn_name(self) -> str:
         """Get descriptive name of current turn."""
         color_name = "白棋" if self.turn == chess.WHITE else "黑棋"
-        player_side = "我方/底部" if self.is_bottom_turn() else "对手/顶部"
+        player_side = "我方" if self.is_player_turn() else "对手"
         return f"{color_name} ({player_side})"
 
     @staticmethod

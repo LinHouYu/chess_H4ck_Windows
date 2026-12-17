@@ -44,7 +44,7 @@ class StatusBar(tk.Frame):
         self._applied_ai_elo = int(config.DEFAULT_AI_ELO)
 
         # String variables for dynamic updates
-        self.var_turn = tk.StringVar(value="♙ 白棋 · 我方/底部")
+        self.var_turn = tk.StringVar(value="♙ 白棋 · 我方")
         self.var_mode = tk.StringVar(value="[对局]")
         self.var_ai_move = tk.StringVar(value="AI: 计算中...")
         self.var_eval = tk.StringVar(value="白评: 0.00")
@@ -521,7 +521,9 @@ class StatusBar(tk.Frame):
         color_prefix = "♙ " if "白棋" in turn_name else "♟ "
         # Compact form so the turn + mode + AI hint + eval all fit the 560px
         # top row without labels colliding in sandbox/normal mode.
-        side_text = "我方/底部" if is_bottom_turn else "对手/顶部"
+        # Board orientation is independent of which color the player controls,
+        # so do not imply the player is always at the bottom.
+        side_text = "我方" if is_bottom_turn else "对手"
         color_text = "白棋" if "白棋" in turn_name else "黑棋"
         self.var_turn.set(f"{color_prefix}{color_text} · {side_text}")
         if is_bottom_turn:

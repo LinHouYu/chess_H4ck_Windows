@@ -272,41 +272,31 @@ class ChessOverlayApp(tk.Tk):
         self._trigger_analysis()
 
     def _on_key_flip_board(self, event=None) -> None:
-        """Flip board orientation (White on bottom <-> Black on bottom)."""
-        new_color = (
-            chess.BLACK if self.board_state.bottom_color == chess.WHITE else chess.WHITE
-        )
-        self._apply_player_color(new_color, source_key="F")
+        """Flip board orientation only; our player color is independent."""
+        is_flipped = self.canvas.toggle_flip()
+        flipped_text = "黑棋在下" if is_flipped else "白棋在下"
+        self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
 
     def _on_player_color_change(self, is_black: bool) -> None:
         """Normal-mode '我执黑' checkbox: choose which side counts as ours."""
         if self.board_state.sandbox_mode:
             self.status_bar.set_player_color(
-                self.board_state.bottom_color == chess.BLACK
+                self.board_state.player_color == chess.BLACK
             )
             return
         color = chess.BLACK if is_black else chess.WHITE
-        if color == self.board_state.bottom_color:
+        if color == self.board_state.player_color:
             return
-        self._apply_player_color(color, source_key="我方")
+        self._apply_player_color(color)
 
-    def _apply_player_color(self, color: chess.Color, source_key: str = "F") -> None:
-        """Set our side (and board orientation) without touching whose turn it is."""
-        self.board_state.bottom_color = color
-        want_flipped = color == chess.BLACK
-        if self.canvas.flipped != want_flipped:
-            self.canvas.toggle_flip()
-        self.status_bar.set_player_color(want_flipped)
+    def _apply_player_color(self, color: chess.Color) -> None:
+        """Set which color the player controls, without touching turn/orientation."""
+        self.board_state.player_color = color
+        self.status_bar.set_player_color(color == chess.BLACK)
         turn_name = self.board_state.get_turn_name()
-        self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
-        if source_key == "F":
-            flipped_text = (
-                "黑棋在下 (我方执黑)" if want_flipped else "白棋在下 (我方执白)"
-            )
-            self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
-        else:
-            side_text = "我方执黑 (黑棋在下)" if want_flipped else "我方执白 (白棋在下)"
-            self.status_bar.show_key_action("我方", f"已切换: {side_text}")
+        self.status_bar.update_turn(turn_name, self.board_state.is_player_turn())
+        side_text = "我方执黑" if color == chess.BLACK else "我方执白"
+        self.status_bar.show_key_action("我方", f"已切换: {side_text}")
         # The side to move did not change, so cached analysis is still valid;
         # only the hint visibility and the turn label need refreshing.
         self._render_analysis_ui()
