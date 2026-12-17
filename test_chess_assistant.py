@@ -92,6 +92,33 @@ class TestBoardState(unittest.TestCase):
         self.assertIsInstance(fen, str)
         self.assertIn("Q", fen)
 
+    def test_sandbox_blocks_friendly_capture(self):
+        self.bs.toggle_sandbox()
+        history_len = len(self.bs.history)
+        # White rook a1 must not be allowed to capture its own knight b1.
+        self.assertFalse(self.bs.move_piece((0, 0), (1, 0)))
+        self.assertEqual(self.bs.get_piece(0, 0), 'R')
+        self.assertEqual(self.bs.get_piece(1, 0), 'N')
+        self.assertEqual(len(self.bs.history), history_len)
+
+        # Capturing an enemy piece is still allowed in sandbox mode.
+        self.assertTrue(self.bs.move_piece((0, 0), (0, 7)))
+        self.assertEqual(self.bs.get_piece(0, 7), 'R')
+        self.assertIsNone(self.bs.get_piece(0, 0))
+
+    def test_move_piece_can_override_turn_from_mover_color(self):
+        # Even if the turn was forced incorrectly, the caller can derive the
+        # next side from the color of the piece that just moved.
+        self.bs.set_turn(chess.BLACK)
+        self.assertTrue(
+            self.bs.move_piece((4, 1), (4, 3), next_turn=chess.BLACK)
+        )
+        self.assertEqual(self.bs.turn, chess.BLACK)
+        self.assertTrue(
+            self.bs.move_piece((4, 6), (4, 4), next_turn=chess.WHITE)
+        )
+        self.assertEqual(self.bs.turn, chess.WHITE)
+
     def test_toggle_bottom_color(self):
         self.assertEqual(self.bs.bottom_color, chess.WHITE)
         self.assertTrue(self.bs.is_bottom_turn())

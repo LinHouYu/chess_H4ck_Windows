@@ -22,6 +22,7 @@ class StatusBar(tk.Frame):
         on_sandbox_change: Optional[Callable[[], None]] = None,
         on_sandbox_turn_change: Optional[Callable[[bool], None]] = None,
         on_ai_strength_change: Optional[Callable[[bool, int], None]] = None,
+        on_player_color_change: Optional[Callable[[bool], None]] = None,
     ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
@@ -32,6 +33,7 @@ class StatusBar(tk.Frame):
         self.on_sandbox_change = on_sandbox_change
         self.on_sandbox_turn_change = on_sandbox_turn_change
         self.on_ai_strength_change = on_ai_strength_change
+        self.on_player_color_change = on_player_color_change
         self._initial_alpha = initial_alpha
         self.logo_img = None
         # Strength state applied to the engine (not necessarily the text
@@ -46,7 +48,7 @@ class StatusBar(tk.Frame):
         self.var_mode = tk.StringVar(value="[对局]")
         self.var_ai_move = tk.StringVar(value="AI: 计算中...")
         self.var_eval = tk.StringVar(value="白评: 0.00")
-        self.var_key_log = tk.StringVar(value="快捷键: ESC退出 | R重置 | M沙盒 | T切回合 | F翻转 | ←撤销 | →AI代走")
+        self.var_key_log = tk.StringVar(value="ESC退出 | R重置 | M沙盒 | T切回合 | F翻转 | ←撤销 | →AI代走")
         self.var_alpha = tk.StringVar(value=f"{int(round(initial_alpha * 100))}%")
         self.var_overlay = tk.StringVar(value="风险: 数字=敌方攻击子数 · 越红越危险")
         # Sandbox-only switches: each side can show/hide its next-move hint
@@ -57,6 +59,8 @@ class StatusBar(tk.Frame):
         self.var_sandbox_black_layers = tk.BooleanVar(value=True)
         # 1 = White to move, 0 = Black to move.
         self.var_sandbox_turn = tk.IntVar(value=1)
+        # Normal-mode player color: checked means "I am Black".
+        self.var_player_black = tk.BooleanVar(value=False)
         # AI strength controls
         self.var_ai_unlimited = tk.BooleanVar(value=config.DEFAULT_AI_UNLIMITED)
         self.var_ai_elo = tk.StringVar(value=str(config.DEFAULT_AI_ELO))
@@ -131,9 +135,34 @@ class StatusBar(tk.Frame):
             textvariable=self.var_key_log,
             font=("Segoe UI", 8),
             fg=config.COLOR_STATUS_MUTED,
-            bg=config.COLOR_STATUS_BG
+            bg=config.COLOR_STATUS_BG,
+            anchor="w",
         )
-        self.lbl_key_log.pack(side=tk.LEFT)
+
+        # Normal-mode player-color control.  It is hidden together with the
+        # key-hint label while the sandbox analysis switches are shown.
+        self.chk_player_black = tk.Checkbutton(
+            bottom_row,
+            text="我执黑",
+            variable=self.var_player_black,
+            command=self._on_player_color_toggle,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg=config.COLOR_STATUS_BG,
+            activebackground=config.COLOR_STATUS_BG,
+            activeforeground=config.COLOR_STATUS_TEXT,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.chk_player_black.pack(side=tk.RIGHT, padx=(6, 0))
+        # Pack the checkbox first so a long key-action message shortens the
+        # hint text instead of pushing the player-color toggle off-screen.
+        self.lbl_key_log.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # The key-hint row is swapped for the four sandbox switches only while
         # sandbox mode is active.  Normal play mode never shows them.
@@ -356,13 +385,25 @@ class StatusBar(tk.Frame):
         if visible:
             if self.lbl_key_log.winfo_manager():
                 self.lbl_key_log.pack_forget()
+            if self.chk_player_black.winfo_manager():
+                self.chk_player_black.pack_forget()
             if not self.sandbox_frame.winfo_manager():
                 self.sandbox_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
         else:
             if self.sandbox_frame.winfo_manager():
                 self.sandbox_frame.pack_forget()
+            if not self.chk_player_black.winfo_manager():
+                self.chk_player_black.pack(side=tk.RIGHT, padx=(6, 0))
             if not self.lbl_key_log.winfo_manager():
-                self.lbl_key_log.pack(side=tk.LEFT)
+                self.lbl_key_log.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    def _on_player_color_toggle(self) -> None:
+        if self.on_player_color_change:
+            self.on_player_color_change(bool(self.var_player_black.get()))
+
+    def set_player_color(self, is_black: bool) -> None:
+        """Sync the normal-mode player-color checkbox without firing callbacks."""
+        self.var_player_black.set(bool(is_black))
 
     def get_sandbox_switches(self) -> dict:
         """Current state of the four sandbox switches."""

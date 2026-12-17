@@ -644,8 +644,10 @@ class BoardCanvas(tk.Canvas):
             if from_piece and target_piece:
                 is_same_color = from_piece.isupper() == target_piece.isupper()
 
-            if is_same_color and not self.board_state.sandbox_mode:
-                # In normal mode, clicking another friendly piece switches selection to it
+            if is_same_color:
+                # Clicking another friendly piece switches selection to it.
+                # Friendly pieces may never capture each other, including in
+                # sandbox mode; delete a piece with the right mouse button.
                 self.selected_square = sq
                 self._start_drag(sq, target_piece, event)
                 self.clear_move_scores(redraw=False)
@@ -653,7 +655,7 @@ class BoardCanvas(tk.Canvas):
                 self._notify_selection()
                 return
             else:
-                # CAPTURE target piece (enemy piece, or any piece in sandbox, or empty square)
+                # Move to an empty square or capture an enemy piece.
                 self.selected_square = None
                 self._reset_drag_state()
                 self.clear_move_scores(redraw=False)

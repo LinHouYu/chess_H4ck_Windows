@@ -100,6 +100,7 @@ class ChessOverlayApp(tk.Tk):
             on_sandbox_change=self._on_sandbox_switch_change,
             on_sandbox_turn_change=self._on_sandbox_turn_change,
             on_ai_strength_change=self._on_ai_strength_change,
+            on_player_color_change=self._on_player_color_change,
         )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -272,15 +273,42 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_flip_board(self, event=None) -> None:
         """Flip board orientation (White on bottom <-> Black on bottom)."""
-        is_flipped = self.canvas.toggle_flip()
-        self.board_state.bottom_color = chess.BLACK if is_flipped else chess.WHITE
+        new_color = (
+            chess.BLACK if self.board_state.bottom_color == chess.WHITE else chess.WHITE
+        )
+        self._apply_player_color(new_color, source_key="F")
+
+    def _on_player_color_change(self, is_black: bool) -> None:
+        """Normal-mode '我执黑' checkbox: choose which side counts as ours."""
+        if self.board_state.sandbox_mode:
+            self.status_bar.set_player_color(
+                self.board_state.bottom_color == chess.BLACK
+            )
+            return
+        color = chess.BLACK if is_black else chess.WHITE
+        if color == self.board_state.bottom_color:
+            return
+        self._apply_player_color(color, source_key="我方")
+
+    def _apply_player_color(self, color: chess.Color, source_key: str = "F") -> None:
+        """Set our side (and board orientation) without touching whose turn it is."""
+        self.board_state.bottom_color = color
+        want_flipped = color == chess.BLACK
+        if self.canvas.flipped != want_flipped:
+            self.canvas.toggle_flip()
+        self.status_bar.set_player_color(want_flipped)
         turn_name = self.board_state.get_turn_name()
         self.status_bar.update_turn(turn_name, self.board_state.is_bottom_turn())
-        flipped_text = "黑棋在下 (我方执黑)" if is_flipped else "白棋在下 (我方执白)"
-        self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
-        # Flipping changes which side counts as "bottom" in normal mode; the
-        # cached analysis already contains the side-to-move best move, so only
-        # the visibility needs to be refreshed.
+        if source_key == "F":
+            flipped_text = (
+                "黑棋在下 (我方执黑)" if want_flipped else "白棋在下 (我方执白)"
+            )
+            self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
+        else:
+            side_text = "我方执黑 (黑棋在下)" if want_flipped else "我方执白 (白棋在下)"
+            self.status_bar.show_key_action("我方", f"已切换: {side_text}")
+        # The side to move did not change, so cached analysis is still valid;
+        # only the hint visibility and the turn label need refreshing.
         self._render_analysis_ui()
 
     def _on_key_undo(self, event=None) -> None:
@@ -337,7 +365,13 @@ class ChessOverlayApp(tk.Tk):
         self._engine_events.put(("ai_move_done", from_sq, to_sq))
 
     def _apply_ai_move_to_state(self, from_coords, to_coords, from_sq, to_sq) -> None:
-        self.board_state.move_piece(from_coords, to_coords, auto_switch_turn=True)
+        next_turn = self._next_turn_after_move(from_coords)
+        if not self.board_state.move_piece(
+            from_coords, to_coords, auto_switch_turn=True, next_turn=next_turn
+        ):
+            self.canvas.redraw()
+            self.status_bar.show_key_action("→", "AI 落子同步失败，请检查局面")
+            return
         self.canvas.clear_selection()
         self.canvas.clear_ai_recommendation()
         self.canvas.redraw()
@@ -350,12 +384,40 @@ class ChessOverlayApp(tk.Tk):
     # Board & Engine Coordination
     # ------------------------------------------------------------------
 
+    def _next_turn_after_move(self, from_sq) -> Optional[chess.Color]:
+        """Normal play: the turn follows the color of the piece that moved."""
+        if self.board_state.sandbox_mode:
+            return None
+        piece = self.board_state.get_piece(*from_sq)
+        if not piece:
+            return None
+        return chess.BLACK if piece.isupper() else chess.WHITE
+
     def _on_user_move(self, from_sq: Tuple[int, int], to_sq: Tuple[int, int]) -> None:
         """Triggered when player drags and drops any piece on the board."""
         from_alg = BoardState.coords_to_algebraic(*from_sq)
         to_alg = BoardState.coords_to_algebraic(*to_sq)
 
-        self.board_state.move_piece(from_sq, to_sq, auto_switch_turn=True)
+        piece = self.board_state.get_piece(*from_sq)
+        next_turn = self._next_turn_after_move(from_sq)
+        moved = self.board_state.move_piece(
+            from_sq, to_sq, auto_switch_turn=True, next_turn=next_turn
+        )
+        if not moved:
+            # Friendly captures are forbidden (sandbox deletes with right-click).
+            self.canvas.selected_square = None
+            self.canvas.clear_move_scores(redraw=False)
+            self.canvas.redraw()
+            target = self.board_state.get_piece(*to_sq)
+            if piece and target and piece.isupper() == target.isupper():
+                message = "不能吃自己的棋子"
+                if self.board_state.sandbox_mode:
+                    message += "；删除请用右键"
+            else:
+                message = "该步无法执行"
+            self.status_bar.show_key_action("移动", message)
+            self._set_overlay_hint(message, config.COLOR_STATUS_WARNING)
+            return
         self.canvas.clear_selection()
         self.canvas.clear_ai_recommendation()
         self.canvas.redraw()

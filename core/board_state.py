@@ -120,16 +120,28 @@ class BoardState:
         self.grid[(file_idx, rank_idx)] = piece_symbol
         self._sync_board_from_grid()
 
-    def move_piece(self, from_sq: Tuple[int, int], to_sq: Tuple[int, int], auto_switch_turn: bool = True) -> bool:
+    def move_piece(
+        self,
+        from_sq: Tuple[int, int],
+        to_sq: Tuple[int, int],
+        auto_switch_turn: bool = True,
+        next_turn: Optional[chess.Color] = None,
+    ) -> bool:
         """
         Move a piece from from_sq (f1, r1) to to_sq (f2, r2).
         Supports both legal moves and sandbox free movements without error.
+        A piece can never capture a friendly piece (right-click deletes in
+        sandbox mode).  ``next_turn`` overrides the default turn toggle, which
+        lets normal play set the turn from the color of the piece that moved.
         """
         if from_sq == to_sq:
             return False
 
         piece = self.grid.get(from_sq)
         if not piece:
+            return False
+        target = self.grid.get(to_sq)
+        if target and piece.isupper() == target.isupper():
             return False
 
         self.save_state()
@@ -161,7 +173,9 @@ class BoardState:
         self.grid[from_sq] = None
         self.grid[to_sq] = dest_piece
 
-        if auto_switch_turn:
+        if next_turn is not None:
+            self.turn = next_turn
+        elif auto_switch_turn:
             self.turn = not self.turn
 
         self._sync_board_from_grid()
