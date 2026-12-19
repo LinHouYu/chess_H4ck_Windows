@@ -3,11 +3,25 @@ Unit and integration tests for Chess Assistant modules.
 """
 import os
 import sys
+import json
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import chess
 
 from config import STOCKFISH_PATH
 from core.board_state import BoardState
+from core.game_record import (
+    build_record_text,
+    describe_last_moves,
+    format_move_lines,
+)
+from core.llm_assist import (
+    build_position_messages,
+    build_summary_messages,
+    chat_completion,
+    chat_completions_url,
+)
 from core.engine import (
     EngineWorker,
     analysis_limit,
@@ -119,6 +133,65 @@ class TestBoardState(unittest.TestCase):
         )
         self.assertEqual(self.bs.turn, chess.WHITE)
 
+    def test_move_record_tracks_moves_and_stays_in_sync_with_undo(self):
+        self.bs.move_piece((4, 1), (4, 3), next_turn=chess.BLACK)
+        records = self.bs.get_move_history()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].color, chess.WHITE)
+        self.assertEqual(records[0].san, "e4")
+        self.assertEqual(records[0].uci, "e2e4")
+        self.bs.move_piece((4, 6), (4, 4), next_turn=chess.WHITE)
+        self.assertEqual(format_move_lines(self.bs.get_move_history()), ["1. e4 e5"])
+
+        # Undo removes the last move from the exported record too.
+        self.assertTrue(self.bs.undo())
+        self.assertEqual(format_move_lines(self.bs.get_move_history()), ["1. e4"])
+        self.assertEqual(self.bs.get_piece(4, 6), 'p')
+        self.assertTrue(self.bs.undo())
+        self.assertEqual(self.bs.get_move_history(), [])
+        self.assertFalse(self.bs.undo())
+
+    def test_reset_clears_record_and_undo_restores_it(self):
+        self.bs.move_piece((4, 1), (4, 3), next_turn=chess.BLACK)
+        self.assertEqual(len(self.bs.get_move_history()), 1)
+        self.bs.reset()
+        self.assertEqual(self.bs.get_move_history(), [])
+        self.assertEqual(self.bs.get_piece(4, 1), 'P')
+        # Reset is itself undoable (existing behaviour); the prior record
+        # must come back together with the board.
+        self.assertTrue(self.bs.undo())
+        self.assertEqual([r.san for r in self.bs.get_move_history()], ["e4"])
+        self.assertEqual(self.bs.get_piece(4, 3), 'P')
+        self.assertEqual(self.bs.turn, chess.BLACK)
+
+    def test_promotion_record_has_uci_and_queen_promotion(self):
+        self.bs.grid[(0, 6)] = 'P'
+        self.bs.grid[(0, 7)] = None
+        self.bs._sync_board_from_grid()
+        self.assertTrue(self.bs.move_piece((0, 6), (0, 7), next_turn=chess.BLACK))
+        rec = self.bs.get_move_history()[-1]
+        self.assertEqual(rec.uci, "a7a8q")
+        self.assertEqual(rec.promotion, "q")
+        self.assertEqual(self.bs.get_piece(0, 7), 'Q')
+
+    def test_last_moves_and_export_text(self):
+        self.bs.move_piece((4, 1), (4, 3), next_turn=chess.BLACK)
+        self.bs.move_piece((4, 6), (4, 4), next_turn=chess.WHITE)
+        self.bs.move_piece((6, 0), (5, 2), next_turn=chess.BLACK)
+        last = describe_last_moves(self.bs.get_move_history())
+        self.assertTrue(last[chess.WHITE].startswith("Nf3"))
+        self.assertTrue(last[chess.BLACK].startswith("e5"))
+        text = build_record_text(
+            self.bs.get_move_history(),
+            self.bs.get_fen(),
+            result="未终局",
+            exported_at="2026-01-01 00:00:00",
+        )
+        self.assertIn("Chess Assistant 棋谱", text)
+        self.assertIn("1. e4 e5", text)
+        self.assertIn("2. Nf3", text)
+        self.assertIn("当前 FEN:", text)
+
     def test_toggle_bottom_color(self):
         self.assertEqual(self.bs.bottom_color, chess.WHITE)
         self.assertTrue(self.bs.is_bottom_turn())
@@ -143,6 +216,124 @@ class TestBoardState(unittest.TestCase):
         self.assertEqual(BoardState.coords_to_algebraic(7, 7), "h8")
         self.assertEqual(BoardState.algebraic_to_coords("e4"), (4, 3))
         self.assertEqual(BoardState.algebraic_to_coords("a1"), (0, 0))
+
+
+class TestLLMPrompts(unittest.TestCase):
+    def _context(self, **overrides):
+        context = {
+            "fen": chess.STARTING_FEN,
+            "side_to_move": "白方",
+            "player_color": "白方",
+            "board_ascii": "8  r n b q k b n r\n...",
+            "last_white": None,
+            "last_black": None,
+            "engine_best_move": "e2e4",
+            "engine_eval": "+0.20",
+            "move_count": 0,
+            "moves_text": "",
+            "result_text": "未终局",
+            "game_over": False,
+            "is_sandbox": False,
+        }
+        context.update(overrides)
+        return context
+
+    def test_position_prompt_omits_previous_moves_at_start(self):
+        user = build_position_messages(self._context())[1]["content"]
+        self.assertNotIn("【最近走法】", user)
+        self.assertIn("这是开局阶段", user)
+        self.assertIn("e2e4", user)
+        self.assertIn("+0.20", user)
+        self.assertIn("分阶段", user)
+        self.assertIn("【为何现在走】【后续计划】【风险与替代方案】", user)
+
+    def test_position_prompt_includes_each_sides_last_move(self):
+        user = build_position_messages(
+            self._context(
+                last_white="e4（e2→e4）",
+                last_black="e5（e7→e5）",
+                move_count=2,
+                fen="rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1",
+            )
+        )[1]["content"]
+        self.assertIn("【最近走法】", user)
+        self.assertIn("白方最近一步：e4（e2→e4）", user)
+        self.assertIn("黑方最近一步：e5（e7→e5）", user)
+        self.assertIn("【Stockfish 当前执棋方分析】", user)
+
+    def test_summary_prompt_includes_full_score_and_result(self):
+        context = self._context(
+            move_count=2,
+            moves_text="1. e4 e5",
+            result_text="1-0",
+            game_over=True,
+        )
+        user = build_summary_messages(context)[1]["content"]
+        self.assertIn("【全局棋谱】", user)
+        self.assertIn("1. e4 e5", user)
+        self.assertIn("【结果】1-0", user)
+        self.assertIn("开局阶段", user)
+        self.assertIn("中局阶段", user)
+        self.assertIn("残局阶段", user)
+
+    def test_chat_completions_url(self):
+        self.assertEqual(
+            chat_completions_url("https://api.openai.com/v1/"),
+            "https://api.openai.com/v1/chat/completions",
+        )
+        self.assertEqual(
+            chat_completions_url("https://example.test/v1/chat/completions"),
+            "https://example.test/v1/chat/completions",
+        )
+
+
+class TestLLMClient(unittest.TestCase):
+    def test_chat_completion_speaks_openai_protocol_to_local_server(self):
+        captured = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                captured["path"] = self.path
+                captured["auth"] = self.headers.get("Authorization")
+                captured["payload"] = json.loads(
+                    self.rfile.read(length).decode("utf-8")
+                )
+                body = json.dumps(
+                    {"choices": [{"message": {"content": "测试回复"}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            content = chat_completion(
+                f"http://127.0.0.1:{server.server_port}/v1",
+                "sk-test",
+                "test-model",
+                [{"role": "user", "content": "hello"}],
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        self.assertEqual(content, "测试回复")
+        self.assertEqual(captured["path"], "/v1/chat/completions")
+        self.assertEqual(captured["auth"], "Bearer sk-test")
+        self.assertEqual(captured["payload"]["model"], "test-model")
+        self.assertEqual(
+            captured["payload"]["messages"],
+            [{"role": "user", "content": "hello"}],
+        )
 
 
 class TestMouseController(unittest.TestCase):

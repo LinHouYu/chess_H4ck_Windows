@@ -9,6 +9,8 @@ import os
 import queue
 import sys
 import tkinter as tk
+from datetime import datetime
+from tkinter import filedialog, messagebox
 from typing import Optional, Tuple
 
 import chess
@@ -17,6 +19,12 @@ import config
 from core import analysis
 from core.board_state import BoardState
 from core.engine import EngineWorker
+from core.game_record import (
+    build_record_text,
+    describe_last_moves,
+    format_move_text,
+)
+from core.llm_assist import board_ascii
 from core.mouse_controller import MouseController
 from ui.status_bar import StatusBar
 from ui.board_canvas import BoardCanvas
@@ -89,6 +97,8 @@ class ChessOverlayApp(tk.Tk):
         # sandbox-hint switches and F flip show/hide the hint instantly without
         # another engine search.
         self._analysis_cache: Optional[tuple] = None
+        # Created lazily by the AI点评 button; hidden by default.
+        self.llm_panel = None
 
         # Build UI Components
         self.status_bar = StatusBar(
@@ -101,6 +111,8 @@ class ChessOverlayApp(tk.Tk):
             on_sandbox_turn_change=self._on_sandbox_turn_change,
             on_ai_strength_change=self._on_ai_strength_change,
             on_player_color_change=self._on_player_color_change,
+            on_ai_panel_toggle=self._toggle_llm_panel,
+            on_export_record=self._export_move_record,
         )
         self.status_bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -188,6 +200,12 @@ class ChessOverlayApp(tk.Tk):
         self.win_x = event.x_root - self._drag_start_x
         self.win_y = event.y_root - self._drag_start_y
         self.geometry(f"{self.win_width}x{self.win_height}+{self.win_x}+{self.win_y}")
+        panel = getattr(self, "llm_panel", None)
+        if panel is not None and panel.is_visible():
+            try:
+                panel.reposition_left_of_main()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Window Resizing
@@ -229,8 +247,30 @@ class ChessOverlayApp(tk.Tk):
         self.bind_all("<Left>", self._on_key_undo)
         self.bind_all("<Right>", self._on_key_ai_move)
 
+    def _shortcut_blocked(self, event=None) -> bool:
+        """Do not steal keys while typing in the ELO entry or the LLM panel."""
+        try:
+            widget = self.focus_get()
+        except Exception:
+            return False
+        if widget is None:
+            return False
+        try:
+            panel = getattr(self, "llm_panel", None)
+            if panel is not None and widget.winfo_toplevel() is panel:
+                return True
+            if widget.winfo_class() in {
+                "Entry", "TEntry", "Text", "Spinbox", "TSpinbox"
+            }:
+                return True
+        except Exception:
+            return False
+        return False
+
     def _on_key_esc(self, event=None) -> None:
         """Exit application cleanly."""
+        if self._shortcut_blocked(event):
+            return
         print("[App] Exiting application...")
         self.engine_worker.stop()
         self.destroy()
@@ -238,6 +278,8 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_reset(self, event=None) -> None:
         """Reset board to start position."""
+        if self._shortcut_blocked(event):
+            return
         self.board_state.reset()
         self.canvas.clear_selection()
         self.canvas.clear_ai_recommendation()
@@ -248,6 +290,8 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_sandbox(self, event=None) -> None:
         """Toggle sandbox edit mode."""
+        if self._shortcut_blocked(event):
+            return
         is_sandbox = self.board_state.toggle_sandbox()
         # The four per-color switches are only shown in sandbox mode.
         self.status_bar.set_sandbox_controls_visible(is_sandbox)
@@ -262,6 +306,8 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_toggle_turn(self, event=None) -> None:
         """Force toggle active turn (White <-> Black)."""
+        if self._shortcut_blocked(event):
+            return
         self.board_state.toggle_turn()
         self.canvas.clear_selection()
         self.canvas.redraw()
@@ -273,6 +319,8 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_flip_board(self, event=None) -> None:
         """Flip board orientation only; our player color is independent."""
+        if self._shortcut_blocked(event):
+            return
         is_flipped = self.canvas.toggle_flip()
         flipped_text = "黑棋在下" if is_flipped else "白棋在下"
         self.status_bar.show_key_action("F", f"已翻转棋盘: {flipped_text}")
@@ -301,8 +349,131 @@ class ChessOverlayApp(tk.Tk):
         # only the hint visibility and the turn label need refreshing.
         self._render_analysis_ui()
 
+    # ------------------------------------------------------------------
+    # Score export and optional LLM commentary panel
+    # ------------------------------------------------------------------
+
+    def _current_result_text(self) -> Optional[str]:
+        try:
+            board = chess.Board(self.board_state.get_fen())
+            if board.is_game_over():
+                return board.result()
+        except Exception:
+            pass
+        return None
+
+    def _export_move_record(self) -> None:
+        """Export the current game record as a UTF-8 .txt file."""
+        if self.board_state.sandbox_mode:
+            self.status_bar.show_key_action("导出", "沙盒模式下不导出棋谱")
+            return
+        records = self.board_state.get_move_history()
+        if not records:
+            self.status_bar.show_key_action("导出", "当前还没有可导出的走法")
+            self._set_overlay_hint(
+                "当前还没有可导出的走法", config.COLOR_STATUS_WARNING
+            )
+            return
+        result = self._current_result_text()
+        text = build_record_text(
+            records,
+            self.board_state.get_fen(),
+            result=result or "未终局",
+            exported_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        filename = filedialog.asksaveasfilename(
+            parent=self,
+            title="导出棋谱",
+            defaultextension=".txt",
+            initialfile=f"chess_record_{datetime.now():%Y%m%d_%H%M%S}.txt",
+            filetypes=[("文本棋谱", "*.txt"), ("所有文件", "*.*")],
+        )
+        if not filename:
+            return
+        try:
+            with open(filename, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except Exception as exc:
+            messagebox.showerror(
+                "导出失败", f"无法写入文件：{exc}", parent=self
+            )
+            return
+        self.status_bar.show_key_action(
+            "导出", f"棋谱已导出: {os.path.basename(filename)}"
+        )
+        self._set_overlay_hint(
+            f"棋谱已导出（{len(records)} 步）", config.COLOR_STATUS_SUCCESS
+        )
+
+    def _get_llm_context(self) -> dict:
+        """Snapshot everything the built-in prompts need."""
+        b = self.board_state
+        records = b.get_move_history()
+        fen = b.get_fen()
+        game_over = False
+        result_text = "未终局"
+        try:
+            board = chess.Board(fen)
+            game_over = bool(board.is_game_over())
+            if game_over:
+                result_text = board.result()
+        except Exception:
+            pass
+        best_move = None
+        eval_str = "尚未给出"
+        cache = self._analysis_cache
+        if cache is not None and cache[0] == fen:
+            best_move = cache[1]
+            eval_str = cache[2] or "尚未给出"
+        last = describe_last_moves(records)
+        return {
+            "fen": fen,
+            "side_to_move": "白方" if b.turn == chess.WHITE else "黑方",
+            "player_color": "黑方" if b.player_color == chess.BLACK else "白方",
+            "board_ascii": board_ascii(fen),
+            "last_white": last.get(chess.WHITE),
+            "last_black": last.get(chess.BLACK),
+            "engine_best_move": best_move,
+            "engine_eval": eval_str,
+            "move_count": len(records),
+            "moves_text": format_move_text(records),
+            "result_text": result_text,
+            "game_over": game_over,
+            "is_sandbox": b.sandbox_mode,
+        }
+
+    def _toggle_llm_panel(self) -> None:
+        """One-click show/hide for the left-side LLM commentary panel."""
+        panel = getattr(self, "llm_panel", None)
+        if panel is None:
+            from ui.llm_panel import LLMPanel
+            panel = LLMPanel(
+                self,
+                context_provider=self._get_llm_context,
+                on_visibility_change=self._on_llm_visibility_change,
+            )
+            self.llm_panel = panel
+        if panel.is_visible():
+            panel.hide()
+        else:
+            panel.show()
+
+    def _on_llm_visibility_change(self, is_open: bool) -> None:
+        self.status_bar.set_ai_panel_open(is_open)
+
+    def _notify_llm_analysis_updated(self) -> None:
+        panel = getattr(self, "llm_panel", None)
+        if panel is None or not panel.is_visible():
+            return
+        try:
+            panel.notify_analysis_updated()
+        except Exception as exc:
+            print(f"[App] LLM notify error: {exc}")
+
     def _on_key_undo(self, event=None) -> None:
         """Undo last move / previous state."""
+        if self._shortcut_blocked(event):
+            return
         if self.board_state.undo():
             self.canvas.clear_selection()
             self.canvas.clear_ai_recommendation()
@@ -315,6 +486,8 @@ class ChessOverlayApp(tk.Tk):
 
     def _on_key_ai_move(self, event=None) -> None:
         """Execute AI recommended move using mouse simulation on underlying window."""
+        if self._shortcut_blocked(event):
+            return
         if not self.board_state.is_bottom_turn():
             self.status_bar.show_key_action("→", "当前非我方回合，无法代走")
             return
@@ -711,3 +884,4 @@ class ChessOverlayApp(tk.Tk):
             to_sq,
         )
         self._render_analysis_ui()
+        self._notify_llm_analysis_updated()

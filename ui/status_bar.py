@@ -23,6 +23,8 @@ class StatusBar(tk.Frame):
         on_sandbox_turn_change: Optional[Callable[[bool], None]] = None,
         on_ai_strength_change: Optional[Callable[[bool, int], None]] = None,
         on_player_color_change: Optional[Callable[[bool], None]] = None,
+        on_ai_panel_toggle: Optional[Callable[[], None]] = None,
+        on_export_record: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent, height=config.STATUS_BAR_HEIGHT, bg=config.COLOR_STATUS_BG)
         self.pack_propagate(False)
@@ -34,6 +36,8 @@ class StatusBar(tk.Frame):
         self.on_sandbox_turn_change = on_sandbox_turn_change
         self.on_ai_strength_change = on_ai_strength_change
         self.on_player_color_change = on_player_color_change
+        self.on_ai_panel_toggle = on_ai_panel_toggle
+        self.on_export_record = on_export_record
         self._initial_alpha = initial_alpha
         self.logo_img = None
         # Strength state applied to the engine (not necessarily the text
@@ -105,6 +109,27 @@ class StatusBar(tk.Frame):
             bg=config.COLOR_STATUS_BG
         )
         self.lbl_mode.pack(side=tk.LEFT, padx=(10, 0))
+
+        # AI commentary panel toggle.  Kept on the status bar so the main
+        # window stays visually light; the panel itself is hidden by default.
+        self.btn_ai_panel = tk.Button(
+            top_row,
+            text="AI点评",
+            command=self._on_ai_panel_click,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg="#3f3f46",
+            activebackground="#52525b",
+            activeforeground=config.COLOR_STATUS_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=6,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.btn_ai_panel.pack(side=tk.RIGHT, padx=(0, 0))
 
         # AI Recommendation & Eval (Right side)
         self.lbl_eval = tk.Label(
@@ -212,7 +237,7 @@ class StatusBar(tk.Frame):
             cursor="hand2",
             takefocus=0,
         )
-        self.chk_ai_unlimited.pack(side=tk.LEFT, padx=(0, 8))
+        self.chk_ai_unlimited.pack(side=tk.LEFT, padx=(0, 6))
         tk.Label(
             strength_row,
             text="ELO",
@@ -233,7 +258,7 @@ class StatusBar(tk.Frame):
             highlightthickness=0,
             bd=0,
         )
-        self.entry_ai_elo.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_ai_elo.pack(side=tk.LEFT, padx=(0, 4))
         self.entry_ai_elo.bind("<Return>", self._on_ai_strength_apply_event)
         self.entry_ai_elo.bind("<KP_Enter>", self._on_ai_strength_apply_event)
         self.btn_ai_apply = tk.Button(
@@ -253,7 +278,7 @@ class StatusBar(tk.Frame):
             cursor="hand2",
             takefocus=0,
         )
-        self.btn_ai_apply.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_ai_apply.pack(side=tk.LEFT, padx=(0, 6))
         self.lbl_ai_strength_status = tk.Label(
             strength_row,
             textvariable=self.var_ai_strength_status,
@@ -262,6 +287,24 @@ class StatusBar(tk.Frame):
             bg=config.COLOR_STATUS_BG,
         )
         self.lbl_ai_strength_status.pack(side=tk.LEFT)
+        self.btn_export_record = tk.Button(
+            strength_row,
+            text="导出棋谱",
+            command=self._on_export_record_click,
+            font=("Segoe UI", 8),
+            fg=config.COLOR_STATUS_TEXT,
+            bg="#3f3f46",
+            activebackground="#52525b",
+            activeforeground=config.COLOR_STATUS_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=3,
+            pady=0,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.btn_export_record.pack(side=tk.RIGHT, padx=(4, 0))
 
         # Fourth row: transparency slider + active overlay layer hint
         alpha_row = tk.Frame(self, bg=config.COLOR_STATUS_BG)
@@ -387,6 +430,8 @@ class StatusBar(tk.Frame):
                 self.lbl_key_log.pack_forget()
             if self.chk_player_black.winfo_manager():
                 self.chk_player_black.pack_forget()
+            if self.btn_export_record.winfo_manager():
+                self.btn_export_record.pack_forget()
             if not self.sandbox_frame.winfo_manager():
                 self.sandbox_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
         else:
@@ -396,6 +441,23 @@ class StatusBar(tk.Frame):
                 self.chk_player_black.pack(side=tk.RIGHT, padx=(6, 0))
             if not self.lbl_key_log.winfo_manager():
                 self.lbl_key_log.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            if not self.btn_export_record.winfo_manager():
+                self.btn_export_record.pack(side=tk.RIGHT, padx=(4, 0))
+
+    def _on_ai_panel_click(self) -> None:
+        if self.on_ai_panel_toggle:
+            self.on_ai_panel_toggle()
+
+    def _on_export_record_click(self) -> None:
+        if self.on_export_record:
+            self.on_export_record()
+
+    def set_ai_panel_open(self, is_open: bool) -> None:
+        """Reflect the side panel visibility on the toggle button."""
+        self.btn_ai_panel.config(
+            text="收起AI" if is_open else "AI点评",
+            bg="#075985" if is_open else "#3f3f46",
+        )
 
     def _on_player_color_toggle(self) -> None:
         if self.on_player_color_change:

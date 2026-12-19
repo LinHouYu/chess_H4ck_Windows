@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "2.4.1"
+    [string]$Version = "2.5.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,4 +170,3 @@ Get-ChildItem -LiteralPath $releaseDir -File |
 Write-Host "`nSHA-256:"
 $hashLines | ForEach-Object { Write-Host $_ }
 Write-Host "`nDone. Upload the files in $releaseDir to GitHub Releases."
-

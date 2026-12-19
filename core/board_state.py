@@ -4,7 +4,9 @@ Supports standard FIDE positions, full sandbox free-move editing,
 custom FEN generation, move history undo/redo, and turn overrides.
 """
 from typing import Dict, Optional, Tuple, List
+import copy
 import chess
+from core.game_record import MoveRecord
 
 
 class BoardState:
@@ -18,6 +20,10 @@ class BoardState:
         self.sandbox_mode: bool = False
         self.history: List[str] = []      # FEN history stack for undo
         self.redo_stack: List[str] = []   # FEN redo stack
+        # Parallel snapshots of the move record so undo/reset stay in sync
+        # with what the export / LLM summary sees.
+        self._history_move_snapshots: List[List[MoveRecord]] = []
+        self.move_history: List[MoveRecord] = []
 
         # Internal python-chess board
         self._board = chess.Board()
@@ -95,6 +101,7 @@ class BoardState:
         """Save current FEN state to history stack."""
         fen = self.get_fen()
         self.history.append(fen)
+        self._history_move_snapshots.append(copy.deepcopy(self.move_history))
         self.redo_stack.clear()
 
     def get_fen(self) -> str:
@@ -145,14 +152,41 @@ class BoardState:
         if target and piece.isupper() == target.isupper():
             return False
 
-        self.save_state()
-
-        # Handle pawn promotion if moving to last rank
+        # Build the readable record before mutating the board.  SAN is
+        # available for normal legal play; sandbox free-moves fall back to a
+        # UCI coordinate pair so they are still recorded accurately.
+        pre_board = self._board.copy(stack=False)
+        piece_symbol = piece
         dest_piece = piece
+        promotion: Optional[str] = None
         if piece == 'P' and to_sq[1] == 7:
             dest_piece = 'Q'
+            promotion = 'q'
         elif piece == 'p' and to_sq[1] == 0:
             dest_piece = 'q'
+            promotion = 'q'
+        from_alg = self.coords_to_algebraic(*from_sq)
+        to_alg = self.coords_to_algebraic(*to_sq)
+        uci = f"{from_alg}{to_alg}{promotion or ''}"
+        san: Optional[str] = None
+        try:
+            move = chess.Move.from_uci(uci)
+            if move in pre_board.legal_moves:
+                san = pre_board.san(move)
+        except Exception:
+            pass
+        record = MoveRecord(
+            color=chess.WHITE if piece_symbol.isupper() else chess.BLACK,
+            from_square=from_alg,
+            to_square=to_alg,
+            piece=piece_symbol,
+            uci=uci,
+            san=san,
+            captured=target,
+            promotion=promotion,
+        )
+
+        self.save_state()
 
         # Handle castling movement visually if king moves 2 squares horizontally
         if piece == 'K' and from_sq == (4, 0):
@@ -180,6 +214,7 @@ class BoardState:
             self.turn = not self.turn
 
         self._sync_board_from_grid()
+        self.move_history.append(record)
         return True
 
     def toggle_turn(self) -> chess.Color:
@@ -222,6 +257,7 @@ class BoardState:
         self._board.reset()
         self.turn = chess.WHITE
         self._sync_grid_from_board()
+        self.move_history.clear()
 
     def undo(self) -> bool:
         """Undo last move / restore previous state."""
@@ -230,13 +266,23 @@ class BoardState:
         current_fen = self.get_fen()
         self.redo_stack.append(current_fen)
         last_fen = self.history.pop()
+        last_moves = (
+            self._history_move_snapshots.pop()
+            if self._history_move_snapshots
+            else []
+        )
         try:
             self._board = chess.Board(last_fen)
             self.turn = self._board.turn
             self._sync_grid_from_board()
+            self.move_history = copy.deepcopy(last_moves)
             return True
         except Exception:
             return False
+
+    def get_move_history(self) -> List[MoveRecord]:
+        """Return a read-only-style copy of the current game record."""
+        return copy.deepcopy(self.move_history)
 
     def is_bottom_turn(self) -> bool:
         """Whether it is the player's turn (legacy method name)."""
