@@ -22,6 +22,7 @@ from core.llm_assist import (
     chat_completion,
     chat_completions_url,
 )
+from ui.markdown_render import parse_inline, parse_markdown
 from core.engine import (
     EngineWorker,
     analysis_limit,
@@ -218,6 +219,63 @@ class TestBoardState(unittest.TestCase):
         self.assertEqual(BoardState.algebraic_to_coords("a1"), (0, 0))
 
 
+class TestMarkdownParsing(unittest.TestCase):
+    def test_block_parser_handles_common_llm_markdown(self):
+        text = (
+            "# 标题\n\n"
+            "正文第一行\n第二行。\n\n"
+            "## 列表\n"
+            "- 项目一\n"
+            "  - 子项目\n"
+            "1. 第一\n\n"
+            "> 引用 **重点**\n\n"
+            "```python\nprint('hi')\n```\n\n"
+            "| 着法 | 评价 |\n"
+            "| --- | --- |\n"
+            "| e4 | 好棋 |\n\n"
+            "---\n"
+        )
+        blocks = parse_markdown(text)
+        types = [b["type"] for b in blocks]
+        self.assertEqual(types[0], "heading")
+        self.assertEqual(blocks[0]["level"], 1)
+        self.assertIn("paragraph", types)
+        self.assertIn("list_item", types)
+        list_items = [b for b in blocks if b["type"] == "list_item"]
+        self.assertEqual(list_items[0]["text"], "项目一")
+        self.assertEqual(list_items[0]["depth"], 0)
+        self.assertEqual(list_items[1]["text"], "子项目")
+        self.assertEqual(list_items[1]["depth"], 1)
+        self.assertEqual(list_items[2]["marker"], "1. ")
+        code = next(b for b in blocks if b["type"] == "code")
+        self.assertEqual(code["language"], "python")
+        self.assertIn("print('hi')", code["text"])
+        quote = next(b for b in blocks if b["type"] == "quote")
+        self.assertIn("引用 **重点**", quote["text"])
+        table = next(b for b in blocks if b["type"] == "table")
+        self.assertEqual(table["header"], ["着法", "评价"])
+        self.assertEqual(table["rows"], [["e4", "好棋"]])
+        self.assertIn("hr", types)
+
+    def test_inline_parser_recognizes_styles_and_links(self):
+        spans = parse_inline(
+            "**粗体** *斜体* `代码` ~~删除~~ [官网](https://example.com)"
+        )
+        combined = "".join(s.text for s in spans)
+        self.assertIn("粗体", combined)
+        self.assertIn("斜体", combined)
+        self.assertIn("代码", combined)
+        self.assertIn("删除", combined)
+        self.assertIn("官网", combined)
+        self.assertTrue(any("bold" in s.tags for s in spans))
+        self.assertTrue(any("italic" in s.tags for s in spans))
+        self.assertTrue(any("code" in s.tags for s in spans))
+        self.assertTrue(any("strike" in s.tags for s in spans))
+        link = next(s for s in spans if s.url == "https://example.com")
+        self.assertIn("link", link.tags)
+        self.assertEqual(link.text, "官网")
+
+
 class TestLLMPrompts(unittest.TestCase):
     def _context(self, **overrides):
         context = {
@@ -290,6 +348,7 @@ class TestLLMPrompts(unittest.TestCase):
 class TestLLMClient(unittest.TestCase):
     def test_chat_completion_speaks_openai_protocol_to_local_server(self):
         captured = {}
+        payloads = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -299,6 +358,7 @@ class TestLLMClient(unittest.TestCase):
                 captured["payload"] = json.loads(
                     self.rfile.read(length).decode("utf-8")
                 )
+                payloads.append(captured["payload"])
                 body = json.dumps(
                     {"choices": [{"message": {"content": "测试回复"}}]},
                     ensure_ascii=False,
@@ -322,6 +382,13 @@ class TestLLMClient(unittest.TestCase):
                 "test-model",
                 [{"role": "user", "content": "hello"}],
             )
+            chat_completion(
+                f"http://127.0.0.1:{server.server_port}/v1",
+                "sk-test",
+                "test-model",
+                [{"role": "user", "content": "hello"}],
+                disable_thinking=True,
+            )
         finally:
             server.shutdown()
             server.server_close()
@@ -334,6 +401,8 @@ class TestLLMClient(unittest.TestCase):
             captured["payload"]["messages"],
             [{"role": "user", "content": "hello"}],
         )
+        self.assertNotIn("reasoning_effort", payloads[0])
+        self.assertEqual(payloads[1]["reasoning_effort"], "none")
 
 
 class TestMouseController(unittest.TestCase):

@@ -4,7 +4,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import config
 from core.llm_assist import (
@@ -13,6 +13,7 @@ from core.llm_assist import (
     build_summary_messages,
     chat_completion,
 )
+from ui.markdown_render import configure_markdown_tags, render_markdown
 
 
 BG = config.COLOR_STATUS_BG
@@ -22,6 +23,16 @@ ACCENT = config.COLOR_STATUS_ACCENT
 WARNING = config.COLOR_STATUS_WARNING
 EDIT_BG = "#27272a"
 BORDER = "#3f3f46"
+
+PLACEHOLDER_TEXT = """## 暂无 AI 输出
+
+- 填写并修改 API 配置后，自动点评会在新的 Stockfish 分析到达时生成一页点评。
+- 也可点「分析当前局面」手动请求；对局结束后点「总结全局棋谱」做完整复盘。
+- 每次 AI 输出占用一页，用下方「◀ 上页」「下页 ▶」翻页；「清空」会删除所有页。
+- AI 回复中的 Markdown（标题、粗体、列表、表格、代码块等）会自动渲染。
+- 勾选「关闭思考」后，请求体会附加 `reasoning_effort: "none"`（需要服务端支持）。
+- API Key 只保存在本次运行内存中。
+"""
 
 
 class LLMPanel(tk.Toplevel):
@@ -65,12 +76,18 @@ class LLMPanel(tk.Toplevel):
         self._last_auto_signature: Optional[tuple] = None
         self._config_touched = False
 
+        # Each successful (or failed) AI output is one page.
+        self.pages: List[Dict[str, Any]] = []
+        self._page_index = -1
+
         self.var_base_url = tk.StringVar(value="https://api.openai.com/v1")
         self.var_api_key = tk.StringVar(value="")
         self.var_model = tk.StringVar(value="gpt-4o-mini")
         self.var_proxy = tk.StringVar(value="")
         self.var_auto = tk.BooleanVar(value=True)
+        self.var_disable_thinking = tk.BooleanVar(value=False)
         self.var_status = tk.StringVar(value="就绪：请先填写并核对 API 配置")
+        self.var_page_info = tk.StringVar(value="0 / 0")
 
         self._build_ui()
         for var in (self.var_base_url, self.var_api_key, self.var_model, self.var_proxy):
@@ -127,29 +144,18 @@ class LLMPanel(tk.Toplevel):
 
         actions = tk.Frame(self, bg=BG)
         actions.pack(fill=tk.X, padx=12, pady=(0, 4))
-        self.chk_auto = tk.Checkbutton(
-            actions,
-            text="自动点评",
-            variable=self.var_auto,
-            command=self._on_auto_toggle,
-            font=("Segoe UI", 8),
-            fg=FG,
-            bg=BG,
-            activebackground=BG,
-            activeforeground=FG,
-            selectcolor="#3f3f46",
-            highlightthickness=0,
-            bd=0,
-            padx=1,
-            pady=0,
-            cursor="hand2",
-            takefocus=0,
+        self.chk_auto = self._make_check(
+            actions, "自动点评", self.var_auto, self._on_auto_toggle
         )
-        self.chk_auto.pack(side=tk.LEFT, padx=(0, 8))
+        self.chk_auto.pack(side=tk.LEFT, padx=(0, 3))
+        self.chk_disable_thinking = self._make_check(
+            actions, "关闭思考", self.var_disable_thinking, None
+        )
+        self.chk_disable_thinking.pack(side=tk.LEFT, padx=(0, 3))
         self.btn_analyze = self._make_button(
             actions, "分析当前局面", self._on_manual_analyze
         )
-        self.btn_analyze.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_analyze.pack(side=tk.LEFT, padx=(0, 2))
         self.btn_summary = self._make_button(
             actions, "总结全局棋谱", self._on_summary
         )
@@ -166,7 +172,7 @@ class LLMPanel(tk.Toplevel):
         self.lbl_status.pack(fill=tk.X, padx=12, pady=(0, 4))
 
         text_frame = tk.Frame(self, bg=BG)
-        text_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
+        text_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 5))
         self.txt = tk.Text(
             text_frame,
             bg="#111827",
@@ -174,6 +180,7 @@ class LLMPanel(tk.Toplevel):
             insertbackground=FG,
             selectbackground="#334155",
             wrap="word",
+            height=8,
             font=("Microsoft YaHei UI", 9),
             padx=8,
             pady=8,
@@ -186,12 +193,38 @@ class LLMPanel(tk.Toplevel):
         self.txt.configure(yscrollcommand=scroll.set)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.txt.tag_configure("header", foreground=ACCENT, font=("Microsoft YaHei UI", 9, "bold"))
-        self.txt.tag_configure("content", foreground=FG, font=("Microsoft YaHei UI", 9))
-        self.txt.tag_configure("error", foreground="#fca5a5", font=("Microsoft YaHei UI", 9))
-        self.txt.tag_configure("meta", foreground=MUTED, font=("Microsoft YaHei UI", 8))
+        configure_markdown_tags(self.txt, FG, MUTED, ACCENT)
+        self.txt.tag_configure(
+            "page_header",
+            foreground=ACCENT,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            spacing3=5,
+        )
+        self.txt.tag_configure(
+            "page_error",
+            foreground="#fca5a5",
+            font=("Microsoft YaHei UI", 9),
+        )
 
-        self._append_help()
+        nav = tk.Frame(self, bg=BG)
+        nav.pack(fill=tk.X, padx=12, pady=(0, 8))
+        self.btn_prev = self._make_button(nav, "◀ 上页", self._show_prev_page)
+        self.btn_prev.pack(side=tk.LEFT)
+        self.lbl_page_info = tk.Label(
+            nav,
+            textvariable=self.var_page_info,
+            font=("Segoe UI", 8),
+            fg=MUTED,
+            bg=BG,
+            width=7,
+        )
+        self.lbl_page_info.pack(side=tk.LEFT, padx=4)
+        self.btn_next = self._make_button(nav, "下页 ▶", self._show_next_page)
+        self.btn_next.pack(side=tk.LEFT)
+        self.btn_clear = self._make_button(nav, "清空", self._clear_pages)
+        self.btn_clear.pack(side=tk.RIGHT)
+
+        self._render_display()
 
     def _add_field(
         self,
@@ -237,11 +270,33 @@ class LLMPanel(tk.Toplevel):
             bg="#3f3f46",
             activebackground="#52525b",
             activeforeground=FG,
+            disabledforeground="#52525b",
             relief="flat",
             bd=0,
             highlightthickness=0,
-            padx=6,
+            padx=3,
             pady=1,
+            cursor="hand2",
+            takefocus=0,
+        )
+
+    @staticmethod
+    def _make_check(parent, text: str, variable: tk.BooleanVar, command) -> tk.Checkbutton:
+        return tk.Checkbutton(
+            parent,
+            text=text,
+            variable=variable,
+            command=command,
+            font=("Segoe UI", 8),
+            fg=FG,
+            bg=BG,
+            activebackground=BG,
+            activeforeground=FG,
+            selectcolor="#3f3f46",
+            highlightthickness=0,
+            bd=0,
+            padx=1,
+            pady=0,
             cursor="hand2",
             takefocus=0,
         )
@@ -256,7 +311,7 @@ class LLMPanel(tk.Toplevel):
         self._visible = True
         try:
             self._panel_height = min(
-                max(int(self.parent.winfo_height()), 600),
+                max(int(self.parent.winfo_height()) + 56, 680),
                 max(500, self.winfo_screenheight() - 100),
             )
         except tk.TclError:
@@ -373,42 +428,101 @@ class LLMPanel(tk.Toplevel):
             self.lbl_status.configure(fg=color or ACCENT)
 
     # ------------------------------------------------------------------
-    # Text pane
+    # Paginated display
     # ------------------------------------------------------------------
-    def _append_help(self) -> None:
-        self._append_raw(
-            "使用说明\n"
-            "· 填入任意 OpenAI 兼容的 Base URL、API Key、Model；网络需要时再填代理。\n"
-            "· 「自动点评」默认开启：填写并确认 API 配置后，悬浮窗保持显示时，每次得到新的 Stockfish 分析会自动发送当前局面。\n"
-            "· 也可以随时点击「分析当前局面」手动请求；觉得 API 消耗太快可取消「自动点评」。\n"
-            "· 对局结束后点击「总结全局棋谱」，把手动导出的完整棋谱发给 AI 复盘。\n"
-            "· 当前局面的请求会附带：FEN、棋盘图、双方各自最近一步（开局时不附带）、Stockfish 推荐走法及其评估。\n"
-            "· API Key 只保存在本次运行内存中，不会写入磁盘；关闭主程序后即清除。\n",
-            "meta",
-        )
-        # The help text is longer than the visible pane; start at its top.
+    def _render_display(self) -> None:
         try:
+            self.txt.configure(state="normal")
+            self.txt.delete("1.0", "end")
+            if not self.pages:
+                self.var_page_info.set("0 / 0")
+                render_markdown(self.txt, PLACEHOLDER_TEXT)
+            else:
+                if self._page_index < 0 or self._page_index >= len(self.pages):
+                    self._page_index = len(self.pages) - 1
+                page = self.pages[self._page_index]
+                self.var_page_info.set(f"{self._page_index + 1} / {len(self.pages)}")
+                self.txt.insert(
+                    "end",
+                    f"第 {self._page_index + 1} / {len(self.pages)} 页 · {page['header']}\n",
+                    ("page_header",),
+                )
+                if page.get("error"):
+                    self.txt.insert(
+                        "end", (page.get("content") or "").strip() + "\n", ("page_error",)
+                    )
+                else:
+                    render_markdown(self.txt, page.get("content") or "")
+            self.txt.configure(state="disabled")
             self.txt.yview_moveto(0.0)
         except tk.TclError:
             pass
+        self._update_nav_buttons()
 
-    def _append_raw(self, text: str, tag: str = "content") -> None:
+    def _update_nav_buttons(self) -> None:
+        count = len(self.pages)
+        has_pages = count > 0
         try:
-            self.txt.configure(state="normal")
-            self.txt.insert("end", text, tag)
-            self.txt.see("end")
-            self.txt.configure(state="disabled")
+            self.btn_prev.configure(
+                state="normal" if has_pages and self._page_index > 0 else "disabled"
+            )
+            self.btn_next.configure(
+                state="normal" if has_pages and self._page_index < count - 1 else "disabled"
+            )
+            self.btn_clear.configure(state="normal" if has_pages else "disabled")
+            if not has_pages:
+                self.var_page_info.set("0 / 0")
         except tk.TclError:
             pass
 
-    def _append_response(self, kind: str, content: str, meta: Dict[str, Any]) -> None:
+    def _add_page(
+        self,
+        kind: str,
+        content: str,
+        meta: Dict[str, Any],
+        error: bool = False,
+    ) -> None:
         if kind == "summary":
-            header = f"\n━━━ 全局棋谱总结 · 共 {meta.get('move_count', 0)} 步 ━━━\n"
+            header = f"全局棋谱总结 · 共 {meta.get('move_count', 0)} 步"
         else:
             side = meta.get("side_to_move", "")
-            header = f"\n━━━ 当前局面点评 · 第 {meta.get('move_count', 0)} 步 · 轮到{side} ━━━\n"
-        self._append_raw(header, "header")
-        self._append_raw(content.strip() + "\n", "content")
+            header = f"当前局面点评 · 第 {meta.get('move_count', 0)} 步 · 轮到{side}"
+        if error:
+            header += " · 请求失败"
+        self.pages.append(
+            {
+                "kind": kind,
+                "header": header,
+                "content": content,
+                "meta": meta,
+                "error": error,
+            }
+        )
+        self._page_index = len(self.pages) - 1
+        self._render_display()
+
+    def _show_prev_page(self) -> None:
+        if self._page_index > 0:
+            self._page_index -= 1
+            self._render_display()
+
+    def _show_next_page(self) -> None:
+        if self._page_index < len(self.pages) - 1:
+            self._page_index += 1
+            self._render_display()
+
+    def _clear_pages(self) -> None:
+        self.pages.clear()
+        self._page_index = -1
+        self._pending_auto = False
+        self._last_auto_signature = None
+        # Ignore a response that is already in flight so it cannot repopulate
+        # the pages after the user pressed Clear.
+        if self._busy:
+            self._current_request_id = None
+            self._busy = False
+        self._set_status("已清空 AI 输出", MUTED)
+        self._render_display()
 
     # ------------------------------------------------------------------
     # Requesting
@@ -534,6 +648,7 @@ class LLMPanel(tk.Toplevel):
             self._set_status(missing, WARNING)
             return False
         base, key, model, proxy = self._settings()
+        disable_thinking = bool(self.var_disable_thinking.get())
         self._request_seq += 1
         request_id = self._request_seq
         self._busy = True
@@ -544,7 +659,17 @@ class LLMPanel(tk.Toplevel):
         )
         worker = threading.Thread(
             target=self._request_worker,
-            args=(request_id, kind, messages, base, key, model, proxy, meta),
+            args=(
+                request_id,
+                kind,
+                messages,
+                base,
+                key,
+                model,
+                proxy,
+                meta,
+                disable_thinking,
+            ),
             daemon=True,
         )
         worker.start()
@@ -560,9 +685,17 @@ class LLMPanel(tk.Toplevel):
         model: str,
         proxy: str,
         meta: Dict[str, Any],
+        disable_thinking: bool,
     ) -> None:
         try:
-            content = chat_completion(base, key, model, messages, proxy=proxy or None)
+            content = chat_completion(
+                base,
+                key,
+                model,
+                messages,
+                proxy=proxy or None,
+                disable_thinking=disable_thinking,
+            )
             self._queue.put(("ok", request_id, kind, content, "", meta))
         except LLMError as exc:
             self._queue.put(("error", request_id, kind, "", str(exc), meta))
@@ -591,11 +724,11 @@ class LLMPanel(tk.Toplevel):
         self._busy = False
         self._current_request_id = None
         if status == "ok":
-            self._append_response(kind, content, meta)
+            self._add_page(kind, content, meta)
             self._set_status("点评已更新" if kind == "position" else "全局总结已更新", ACCENT)
         else:
-            self._append_raw(f"\n━━━ 请求失败 ━━━\n{error}\n", "error")
-            self._set_status("请求失败，详情见下方文本", WARNING)
+            self._add_page(kind, error, meta, error=True)
+            self._set_status("请求失败，详情见当前页", WARNING)
         if self._pending_auto and self.is_visible() and self.var_auto.get():
             self._pending_auto = False
             try:

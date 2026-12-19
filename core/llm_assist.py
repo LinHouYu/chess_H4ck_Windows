@@ -155,18 +155,27 @@ def chat_completion(
     messages: List[Dict[str, str]],
     proxy: Optional[str] = None,
     timeout: float = 60.0,
+    disable_thinking: bool = False,
 ) -> str:
-    """POST to an OpenAI-compatible /chat/completions endpoint."""
+    """POST to an OpenAI-compatible /chat/completions endpoint.
+
+    When ``disable_thinking`` is true, the request includes the common
+    OpenAI-compatible ``reasoning_effort: "none"`` hint.  Providers that do
+    not implement this field may reject it; the UI toggle lets users opt in
+    only where their endpoint supports it.
+    """
     url = chat_completions_url(base_url)
     model = (model or "").strip()
     if not model:
         raise LLMError("Model 不能为空")
-    payload = {"model": model, "messages": messages}
+    payload: Dict[str, Any] = {"model": model, "messages": messages}
+    if disable_thinking:
+        payload["reasoning_effort"] = "none"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "ChessAssistant/2.5",
+        "User-Agent": "ChessAssistant/2.6",
     }
     if api_key and api_key.strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
